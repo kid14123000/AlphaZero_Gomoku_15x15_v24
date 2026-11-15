@@ -1,6 +1,6 @@
 # v24b —— v24 原版 + 唯一改动（黑方空盘首手走「最均衡」的一手）
 
-基座：`~/Downloads/.../chapter11_alphazero/legacy/versions/Gomoku-v0_pt_v24.py`（真·v24 原版）
+基座：本仓 `Gomoku-v0_pt_v24.py`（v24 原版，未改动）
 配套：`Gomoku-worker_v24.py` → `Gomoku-worker_v24b.py`（只改了它 import 的模块名）
 
 ## 改了什么（只有一处行为）
@@ -40,8 +40,8 @@ v24 默认（200 sims）首手: (6,9) |V|=0.765                          ← 明
 ## 新服务器怎么跑
 
 ```bash
-# 1) 拷整个目录（含 v24b 主脚本 + worker + 启动脚本）
-scp -r ~/v24b user@server:~/
+# 1) 拷整个目录（含 v24b 主脚本 + worker + 启动脚本）到训练机
+scp -r . user@<host>:~/v24b
 
 # 2) 装依赖（与 v24 原版一致）
 pip install torch numpy pandas gym "gymnasium" boardgame2
