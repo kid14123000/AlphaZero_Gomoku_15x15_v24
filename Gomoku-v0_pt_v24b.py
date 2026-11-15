@@ -207,15 +207,33 @@ class AlphaZeroAgent:
     def __init__(self, env, batches=1, batch_size=4096,
                  kwargs=None, sim_count=200,
                  c_init=1.25, c_base=19652., prior_exploration_fraction=0.25,
-                 lr=0.001, disable_compile=False):
+                 lr=0.001, disable_compile=True):   # v24b: CUDA Graph 对变 batch 会反复 capture(单次~1s), 全局关
         if kwargs is None:
             kwargs = {}
         self.env = env
         # ── v24b 唯一开关（环境变量控制，默认关）──
         self.balanced_first = int(os.environ.get('GOMOKU_BALANCED_FIRST', '0'))
         self.balanced_region = int(os.environ.get('GOMOKU_BALANCED_REGION', '5'))
-        self.balanced_topk = int(os.environ.get('GOMOKU_BALANCED_TOPK', '3'))
+        self.balanced_topk = int(os.environ.get('GOMOKU_BALANCED_TOPK', '10'))
         self.board = np.zeros_like(env.board)
+
+        # ── 攒批推理钩子（移植自 v36）: GOMOKU_INFER_SOCK 存在才启用 ──
+        self._remote = None
+        _sock = os.environ.get('GOMOKU_INFER_SOCK')
+        if _sock:
+            try:
+                import importlib.util as _ilu
+                _here = os.path.dirname(os.path.abspath(__file__))
+                _spec = _ilu.spec_from_file_location(
+                    'remote_predict_v36',
+                    os.path.join(_here, 'scripts', 'remote_predict_v36.py'))
+                _rpm = _ilu.module_from_spec(_spec)
+                _spec.loader.exec_module(_rpm)
+                self._remote = _rpm.RemotePredictor(_sock)
+                logging.info('✅ 已启用远程攒批推理: %s', _sock)
+            except Exception as e:
+                logging.error('❌ 远程推理初始化失败, 回退本地: %s', e)
+                self._remote = None
         self.batches = batches
         self.batch_size = batch_size
 
@@ -284,6 +302,9 @@ class AlphaZeroAgent:
         """board_batch: (N,15,15) canonical; last_moves: (N,2) 或 None → 内部转 4-plane
         players: (N,) 或标量 当前玩家颜色(1=黑/-1=白), 用于 ch2; None 默认黑 (兼容旧调用)
         ⚠️ 推理固定 eval: 只在 training 模式时切一次 (省每次 predict 的 eval() 全模块遍历开销)"""
+        # 攒批推理: 有远程后端则走 socket（返回形状/语义与本地一致）
+        if getattr(self, '_remote', None) is not None:
+            return self._remote.predict(board_batch, last_moves, players)
         if self.net.training:
             self.net.eval()
         b = np.asarray(board_batch)
@@ -350,8 +371,9 @@ class AlphaZeroAgent:
         """
         board, player = observation
         canonical_board = player * board
-        # ── v24b 唯一行为改动：空盘首手 → 落子后 |value| 最小的一手 ──
-        if self.balanced_first and move_no == 0:
+        # ── v24b 唯一行为改动：前两手（黑首手 + 白首应手）都走 |value| 最小的均衡手 ──
+        #    必须对称：只限黑方会让黑方白得一个中心子，对照组被污染
+        if self.balanced_first and move_no <= 1:
             loc, prob = self._best_balanced_first(canonical_board)
             return (loc, prob) if return_prob else loc
         s = canonical_board.tobytes()
@@ -1350,15 +1372,9 @@ def train(config=None):
         except Exception as e:
             logging.warning('TensorBoard 写入失败: {}'.format(e))
 
-        # ── 重启工兵 ──
-        for wid in range(config.get('worker_count', 9)):
-            # 用 >> 追加日志，避免覆盖旧日志（历史教训: > 会清空旧日志）
-            cmd = 'screen -dmS gomoku_w{} bash -c "{} -u {} {} >> {} 2>&1"'.format(
-                wid, sys.executable,
-                os.path.join(SCRIPT_DIR, 'Gomoku-worker_v24.py'),
-                wid, os.path.join(SCRIPT_DIR, 'worker_v24_{}.log'.format(wid)))
-            os.system(cmd)
-        logging.info('{}个工兵(v24)已重启'.format(config.get('worker_count', 9)))
+        # v24b: 工兵由外部启动器管理（常驻轮询 metadata 自动接代）
+        # 原代码每代末用 screen 再起 9 个 → 与人工启动的 9 个重复，共 18 个在产局
+        logging.info('工兵由外部管理，跳过自动 spawn')
 
 
 if __name__ == '__main__':

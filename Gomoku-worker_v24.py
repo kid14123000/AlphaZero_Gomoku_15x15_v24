@@ -28,8 +28,8 @@ torch.backends.cudnn.allow_tf32 = True
 torch.set_num_threads(1)
 
 # 从 v2 训练脚本导入
-spec = importlib.util.spec_from_file_location('gomoku_v24',
-    os.path.join(SCRIPT_DIR, 'Gomoku-v0_pt_v24.py'))
+spec = importlib.util.spec_from_file_location('gomoku_v24b',
+    os.path.join(SCRIPT_DIR, 'Gomoku-v0_pt_v24b.py'))
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 mod.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -66,6 +66,13 @@ def generate_and_save(iteration, wid):
     else:
         agent.net.load_state_dict(state_dict, strict=False)
         agent.net.to(mod.device)
+
+    # 攒批推理: 通知 server 热加载这批权重
+    if getattr(agent, '_remote', None) is not None:
+        try:
+            agent._remote.update_weights(WEIGHTS_PATH)
+        except Exception as e:
+            logging.warning('工兵{} 通知 server 换权重失败: {}'.format(wid, e))
 
     # v2: 模拟量固定 400（与主脚本一致，全程不变）
     agent.sim_count = 800
