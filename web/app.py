@@ -172,8 +172,16 @@ def scan_weights():
                 # 文件名可能已带版本后缀（如 weights_it5_v3.pt），label 去重
                 label = label.replace(f'_{disp}', '')
                 weights.append({'file': f, 'label': f'{label} [{disp}]', 'path': os.path.join(d, f), 'version': version})
-    weights.sort(key=lambda w: (w['file'] != 'weights.pt', w['version'], _iter_num(w['file'])))
-    return weights
+    # ★ 2026-11-15: 同一目录可能被多个版本条目指向（v24 与 v24b 共用 gomoku_checkpoints_v24）
+    #   → 按 path 去重，否则同一个权重在选单里出现两次
+    _seen, _uniq = set(), []
+    for w in weights:
+        if w['path'] in _seen:
+            continue
+        _seen.add(w['path'])
+        _uniq.append(w)
+    _uniq.sort(key=lambda w: (w['file'] != 'weights.pt', w['version'], _iter_num(w['file'])))
+    return _uniq
 
 
 def load_metadata():
@@ -3793,12 +3801,40 @@ def fetch_training_data():
             _it, _g, _w = int(_m.group(1)), int(_m.group(2)), _m.group(4)
             _slot = bw_gen.setdefault(_it, {'games': {}})
             _slot['games'][(_wid, _g)] = _w
+    # ★ 2026-11-15: 逐代累计落到本地磁盘 —— 服务器主日志/工兵日志被覆盖时(重启用 > 而非 >>)
+    #   历史代就全丢了，面板会突然"没数"。本地存一份合并结果，重启/覆盖都不影响。
+    _BW_STORE = os.path.join(PARENT_DIR, f'.bw_store_{TRAIN_VERSION}.json')
+    _bw_persist = {}
+    try:
+        if os.path.exists(_BW_STORE):
+            _bw_persist = json.load(open(_BW_STORE))
+    except Exception:
+        _bw_persist = {}
+    for _it, _v in bw_gen.items():
+        _gk = _v['games']
+        _b = sum(1 for x in _gk.values() if x == '黑')
+        _w2 = sum(1 for x in _gk.values() if x == '白')
+        # 只增不减：同一代取较大的局数（日志窗口可能只覆盖到部分局）
+        _prev = _bw_persist.get(str(_it)) or {}
+        if (_b + _w2) >= (int(_prev.get('black', 0)) + int(_prev.get('white', 0))):
+            _bw_persist[str(_it)] = {'black': _b, 'white': _w2}
+    try:
+        json.dump(_bw_persist, open(_BW_STORE, 'w'))
+        bw_gen = {int(k): {'games': {}} for k in _bw_persist}
+        for k, v in _bw_persist.items():
+            bw_gen[int(k)]['games'] = v      # 直接存 {'black','white'} 形式
+    except Exception as _e:
+        print(f'[bw-store] {_e}')
+
     if bw_gen:
         _gits, _gb, _gw, _gt, _gwr = [], [], [], [], []
         for _it in sorted(bw_gen):
             _gk = bw_gen[_it]['games']
-            _b = sum(1 for v in _gk.values() if v == '黑')
-            _w2 = sum(1 for v in _gk.values() if v == '白')
+            if 'black' in _gk:                       # 来自本地持久化
+                _b, _w2 = int(_gk['black']), int(_gk['white'])
+            else:                                    # 来自日志解析
+                _b = sum(1 for v in _gk.values() if v == '黑')
+                _w2 = sum(1 for v in _gk.values() if v == '白')
             _n = _b + _w2
             _gits.append(_it); _gb.append(_b); _gw.append(_w2); _gt.append(_n)
             _gwr.append(round(100.0 * _w2 / _n, 1) if _n else None)
@@ -4656,8 +4692,12 @@ def sync_weights_once():
         local_names = set(os.listdir(local_dir))
         pulled = 0
         failed = 0
+        # ★ 2026-11-15: 权重文件后缀 ≠ 槽号。v24b 槽训练脚本里 VERSION 仍是 "v24"
+        #   → 文件叫 weights_it0_v24.pt；旧写法按 _{TRAIN_VERSION}.pt 过滤会一个都匹配不上，
+        #   于是 /api/weights 永远返回空 → 网络前向/MCTS/摆谱/出题 四个页面都没有权重可选。
+        _wsuf = ACTIVE_SLOT.get('weight_suffix') or TRAIN_VERSION
         for n in sorted(names):
-            if not n.endswith(f'_{TRAIN_VERSION}.pt') and n != 'weights_best.pt':
+            if not n.endswith(f'_{_wsuf}.pt') and n != 'weights_best.pt':
                 continue                     # 只拉主线版本的权重 (+ 门控 best)
             local_n = n  # 服务器权重已带版本后缀，直接同名
             if local_n in local_names:
@@ -4678,17 +4718,25 @@ def sync_weights_once():
                     pass
             # 用 scp 拉取（expect 会话支持 scp 同密码）
             remote = f"{SSH_USER}@{SSH_HOST}:{SSH_CHECKPOINT_DIR}/{n}"
+            # ★ 2026-11-15: 三个致命问题一起修
+            #   ① set timeout 300 / subprocess 330s —— 这条链路实测只有 ~20KB/s，
+            #      10MB 权重需要 ~500s ⇒ 每次都在 330s 被掐断，留下截断文件后再被删掉，
+            #      权重永远同步不下来（/api/weights 恒空 → 网络前向/MCTS/摆谱/出题 全没得选）
+            #   ② 直接写目标文件名 → 下载过程中页面会读到半截文件
+            #   ③ 失败重试无退避
+            _part = os.path.join(local_dir, local_n + '.part')
             script = (
-                'set timeout 300\n'
-                'spawn scp -o StrictHostKeyChecking=no -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -P ' + str(SSH_PORT) + ' '
-                + remote + ' ' + os.path.join(local_dir, local_n) + '\n'
+                'set timeout 1200\n'
+                'spawn scp -o StrictHostKeyChecking=no -o ServerAliveInterval=15 -o ServerAliveCountMax=40 '
+                '-o Compression=no -P ' + str(SSH_PORT) + ' '
+                + remote + ' ' + _part + '\n'
                 'expect "password:"\n'
                 'send "' + SSH_PASS + '\\r"\n'
                 'expect eof\n'
             )
             try:
-                r = subprocess.run(['expect', '-c', script], capture_output=True, text=True, timeout=330)
-                lp = os.path.join(local_dir, local_n)
+                r = subprocess.run(['expect', '-c', script], capture_output=True, text=True, timeout=1250)
+                lp = _part
                 if os.path.exists(lp):
                     # 🛡 完整性校验 (2026-08-27): scp 中断留半截文件 (it253 5.4MB vs 正常 10MB)
                     # 或字节数凑巧对但 zip 结构坏 (it246/247 10MB 但 torch 读崩) → 双检查
@@ -4700,6 +4748,7 @@ def sync_weights_once():
                     except Exception:
                         pass
                     if ok_size and ok_zip:
+                        os.replace(lp, os.path.join(local_dir, local_n))   # 校验通过才转正
                         pulled += 1
                     else:
                         failed += 1

@@ -587,16 +587,16 @@ function update(d){
   }else if(its.length){
     const ctx=document.getElementById('lossChart').getContext('2d');
     chart=mkChart(ctx,[
-      {label:`${TV} policy`,data:xy(lc.policy||[],its),borderColor:'#38bdf8',fill:false,tension:.3,pointRadius:2},
-      {label:`${TV} total`,data:xy(lc.total||[],its),borderColor:'#f87171',fill:false,tension:.3,pointRadius:2},
+      {label:`${TV} policy`,data:xy(lc.policy||[],its),borderColor:'#38bdf8',fill:false,tension:.3,pointRadius:4},
+      {label:`${TV} total`,data:xy(lc.total||[],its),borderColor:'#f87171',fill:false,tension:.3,pointRadius:4},
       {label:`policy MA${win}`,data:xy(ma(lc.policy||[]),its),borderColor:'#e0f2fe',borderDash:[5,3],fill:false,tension:.3,pointRadius:0},
-      {label:`${CV} 对比 policy`,data:cmpXY(lv18),borderColor:'#fb923c',borderDash:[2,2],fill:false,tension:.3,pointRadius:2},
+      {label:`${CV} 对比 policy`,data:cmpXY(lv18),borderColor:'#fb923c',borderDash:[2,2],fill:false,tension:.3,pointRadius:4},
     ]);
     const ctxV=document.getElementById('valueChart').getContext('2d');
     chartV=mkChart(ctxV,[
-      {label:`${TV} value`,data:xy(lc.value||[],its),borderColor:'#4ade80',fill:false,tension:.3,pointRadius:2},
+      {label:`${TV} value`,data:xy(lc.value||[],its),borderColor:'#4ade80',fill:false,tension:.3,pointRadius:4},
       {label:`value MA${win}`,data:xy(ma(lc.value||[]),its),borderColor:'#bbf7d0',borderDash:[5,3],fill:false,tension:.3,pointRadius:0},
-      {label:`${CV} 对比 value`,data:cmpXY(lv18v),borderColor:'#fb923c',borderDash:[2,2],fill:false,tension:.3,pointRadius:2},
+      {label:`${CV} 对比 value`,data:cmpXY(lv18v),borderColor:'#fb923c',borderDash:[2,2],fill:false,tension:.3,pointRadius:4},
     ]);
   }
 
@@ -619,7 +619,9 @@ function update(d){
 
   // 日志（后端拉 200 行保证 current_it 提取，前端只渲染最近 40 行）
   const lb=document.getElementById('logBox');
-  lb.innerHTML=(d.log||[]).slice(-40).map(l=>{
+  // ★ 2026-11-15: 过滤 gym/numpy 的启动噪音（每行都和训练无关，挤掉真正的日志）
+  const NOISE=/Gym has been unmaintained|Please upgrade to Gymnasium|Users of this version of Gym|See the migration guide|logger\.warn|UserWarning|FutureWarning|Casting input/;
+  lb.innerHTML=(d.log||[]).filter(l=>!NOISE.test(l)).slice(-40).map(l=>{
     const clean=l.replace(/^[\d-]+ [\d:,]+,\d+ \[INFO\] /,'');
     return `<div>${clean}</div>`;
   }).join('');

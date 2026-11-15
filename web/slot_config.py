@@ -63,6 +63,7 @@ SLOT_META = {
              'goal': 0.30, 'infer_log': '', 'workers': 9,
              'remote_root': '/root/workspace/run_v24b',
              'ckpt_basename': 'gomoku_checkpoints_v24',   # ⚠️ 脚本内 VERSION 仍是 "v24"
+             'weight_suffix': 'v24',                      # 权重文件名后缀 weights_it{N}_v24.pt
              'main_log': 'train_v24b.log',
              'worker_log_fmt': 'worker_v24_{i}.log',
              'note': 'v24b = v24 + 均衡首手(中心5x5 / |value|最小前3随机); 纯自对弈无教练; 30%=白方失衡线(下限)'},
@@ -116,6 +117,7 @@ def active_cfg(override=None):
         'remote_root': meta.get('remote_root'),
         'ckpt_basename': meta.get('ckpt_basename'),
         'main_log': meta.get('main_log'),
+        'weight_suffix': meta.get('weight_suffix'),
         'worker_log_fmt': meta.get('worker_log_fmt'),
         'source': ('env' if env_slot else 'file' if raw.get('slot') else 'default'),
         'updated': raw.get('updated'),
