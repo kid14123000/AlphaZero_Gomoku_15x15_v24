@@ -542,8 +542,15 @@ function update(d){
     const stale=(w.iter!=null && d.current_it!=null && w.iter<d.current_it);
     div.className='wi '+(stale?'w-stale':cls(w.iter==null?null:w.game, quota));
     // 短标签: 有对局记录=「代内局数」, 否则回退后端状态文字 (衔接中/已就绪)
-    div.textContent=`w${w.id} ${w.iter!=null?(w.game+'/'+w.denom):w.status}`;
-    div.title=(w.iter!=null?`代${w.iter} 局${w.game}/${w.denom} · 黑${w.black} 白${w.white}`:'无对局记录')
+    // ★ 2026-11-16: 分母用【主进程口径】quota（= worker_games_per_worker），不用日志里的
+    //   w.denom —— 工兵脚本 Gomoku-worker_v24.py 里 GAMES_PER_ITER=10 是硬编码常量，
+    //   不受 GAMES_PER_WORKER 环境变量影响。19 工兵/每工兵5局 的 run 里，工兵日志仍写 /10，
+    //   而主进程只等 19×5=95 局 ⇒ 按 /10 显示会让人以为还要跑一倍。
+    div.textContent=`w${w.id} ${w.iter!=null?(w.game+'/'+(quota||w.denom)):w.status}`;
+    div.title=(w.iter!=null
+      ? `代${w.iter} 局${w.game}/${quota||w.denom}（主进程口径）· 黑${w.black} 白${w.white}`
+        + (w.denom && quota && w.denom!==quota ? `\n⚠ 工兵日志写 /${w.denom}：Gomoku-worker_v24.py 的 GAMES_PER_ITER 是硬编码，不跟 GAMES_PER_WORKER 走` : '')
+      : '无对局记录')
       +`（配额 ${quota} 局）`+(stale?` ⚠ 落后于当前代${d.current_it}`:'');
     g.appendChild(div);
   });

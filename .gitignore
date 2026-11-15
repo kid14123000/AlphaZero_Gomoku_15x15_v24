@@ -3,3 +3,10 @@ gomoku_checkpoints_v24/
 *.log
 *.pkl
 *.pt
+
+# 运行时累积数据（监控页每代汇总，可重建）
+.bw_store_*.json
+web/creds.local.json
+web/opening_dist_cache.json
+web/positions.json
+*.part

@@ -3470,6 +3470,33 @@ def fetch_training_data():
     log_lines = [l for l in segs.get('LOG', []) if l.strip()]
     data['log'] = log_lines
 
+    # ★ 2026-11-16: 日志是【跨轮追加】的（run_single.sh 已从 > 改成 >>，否则重启抹掉历史）。
+    #   代价是旧 run 的尾部状态行（"等待工兵: 89/90"、"代3 局1/10"）会污染新 run 的解析
+    #   —— 实测：新 run 已跑 25 分钟，页面却显示旧 run 的「代3 局89/90」和分母 90。
+    #   修法：定位【最后一次启动】(run_quick.py 每次启动打一条 `config: {...}`)，
+    #   所有「当前状态」类解析只用它之后的行；loss/checkpoint 这类累积量仍用全量。
+    _last_start = 0
+    for _i, _l in enumerate(log_lines):
+        if _l.startswith('config:'):
+            _last_start = _i
+    cur_lines = log_lines[_last_start:] if _last_start else log_lines
+    data['log_since'] = log_lines[_last_start].strip()[:80] if _last_start else None
+    data['log_total'] = len(log_lines)
+    data['log_current'] = len(cur_lines)
+    # 本次启动的墙钟时刻（取 config 行前面那条带时间戳的日志行，如「使用设备: cuda」）
+    #   用途：本代时间锚点不能早于进程启动，否则重启后「已持续」会算成上一轮的长度
+    run_start_ts = None
+    if _last_start:
+        for _k in range(_last_start - 1, max(-1, _last_start - 5), -1):
+            _m = re.match(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', log_lines[_k])
+            if _m:
+                from datetime import datetime as _d2
+                run_start_ts = _d2.strptime(_m.group(1), '%Y-%m-%d %H:%M:%S').timestamp()
+                data['run_start_time'] = _m.group(1)
+                break
+    data['run_start_ts'] = run_start_ts
+
+
     # ── metadata 提前解析（当前代 + 运行配置都要用） ──
     meta_json, meta_cfg = {}, {}
     try:
@@ -3477,11 +3504,47 @@ def fetch_training_data():
         meta_cfg = meta_json.get('config', {}) or {}
     except Exception as e:
         print(f'[meta] {e}')
-    # 🚨 2026-11-15: metadata.config 可能为空（bootstrap 写的 random-init 档），
-    #   此时回落到 slot_config 的工兵数 / 10局，而不是瞎猜 20/5（v24b 实为 9/10/10）
-    data['worker_count'] = meta_cfg.get('worker_count') or WORKER_NUM
-    data['worker_games_per_worker'] = meta_cfg.get('worker_games_per_worker') or 10
-    data['main_episodes_per_iter'] = meta_cfg.get('train_episodes_per_iteration') or 10
+
+    # ★ 2026-11-16: 运行配置的【权威来源】= 主日志最后一条 `config:` 行 + 主进程 environ。
+    #   为什么不信 metadata.config：它由 save_checkpoint 写，只在【一代跑完】时更新
+    #   ⇒ 改了工兵数/每工兵局数重启后，metadata 里仍是上一代的旧值（实测：19 工兵的 run
+    #   已跑了 20 分钟，metadata 还写着 9/10/10）→ 页面分母、工兵格子数全错。
+    #   run_quick.py 启动时会把真实 config 打到日志，这是最可靠的实时口径。
+    run_cfg = {}
+    for _line in reversed(cur_lines):
+        if _line.startswith('config:'):
+            _m = re.search(r"'worker_count':\s*(\d+)", _line)
+            _mg = re.search(r"'worker_games_per_worker':\s*(\d+)", _line)
+            _ms = re.search(r"'sim_count':\s*(\d+)", _line)
+            _mi = re.search(r"'train_iterations':\s*(\d+)", _line)
+            if _m:
+                run_cfg['worker_count'] = int(_m.group(1))
+            if _mg:
+                run_cfg['worker_games_per_worker'] = int(_mg.group(1))
+            if _ms:
+                run_cfg['sim_count'] = int(_ms.group(1))
+            if _mi:
+                run_cfg['train_iterations'] = int(_mi.group(1))
+            break
+    # 主进程每代局数：run_quick.py 的 config: 行不打印它，但每条对局行写着「代N 局M/D」
+    #   D 就是 EPISODES（实测 9工兵时代=10、19工兵时代=5，两者都对得上）
+    for _line in reversed(cur_lines):
+        _m = re.search(r'代(\d+)\s+局(\d+)/(\d+)', _line)
+        if _m:
+            run_cfg['train_episodes_per_iteration'] = int(_m.group(3))
+            break
+    data['run_cfg'] = run_cfg
+
+    # 优先级：运行配置(实时) > metadata.config(上一代) > slot_config
+    # 🚨 metadata.config 可能为空（bootstrap 写的 random-init 档），
+    #   此时回落到 slot_config 的工兵数，而不是瞎猜 20/5
+    data['worker_count'] = (run_cfg.get('worker_count')
+                            or meta_cfg.get('worker_count') or WORKER_NUM)
+    data['worker_games_per_worker'] = (run_cfg.get('worker_games_per_worker')
+                                       or meta_cfg.get('worker_games_per_worker') or 5)
+    data['main_episodes_per_iter'] = (run_cfg.get('train_episodes_per_iteration')
+                                      or meta_cfg.get('train_episodes_per_iteration') or 5)
+
 
     # ── 每代耗时（攒批推理提速效果的直接证据） ──
     # 优先用权重文件 mtime (跨进程重启仍连续)，日志时间戳作为补充/兜底
@@ -3529,14 +3592,14 @@ def fetch_training_data():
     # 🚨 2026-09-13 攒批推理优化版：主进程不再自对弈（train_episodes_per_iteration=0），
     #   主日志改用「等待工兵: N/100局已到」报进度，旧版的「代N 局M/10」行没有了
     cur_game = cur_denom = None
-    for line in reversed(log_lines):
+    for line in reversed(cur_lines):
         m = re.search(r'等待工兵:\s*(\d+)/(\d+)局已到', line)
         if m:
             cur_game, cur_denom = int(m.group(1)), int(m.group(2))
             break
     if cur_denom is None:
         # 兼容旧版（本地推理时代，主进程自己产局）
-        for line in reversed(log_lines):
+        for line in reversed(cur_lines):
             m = re.search(r'代(\d+) 局(\d+)/(\d+)', line)
             if m:
                 cur_game, cur_denom = int(m.group(2)), int(m.group(3))
@@ -3634,6 +3697,14 @@ def fetch_training_data():
         data['gen_now'] = gen_now
         if gen_now is not None:
             data['gen_first_time'] = _dt.fromtimestamp(gen_first).strftime('%Y-%m-%d %H:%M:%S')
+        # ★ 2026-11-16: 锚点不得早于【本次进程启动】—— 日志/目录跨轮追加后，
+        #   上一轮留下的同代局文件会让 gen_first 落在上一轮，导致"已持续"多算一整轮
+        _floor = data.get('run_start_ts')
+        if _floor:
+            if gen_first and gen_first < _floor:
+                gen_first = _floor
+            if meta_ts and meta_ts < _floor:
+                meta_ts = _floor
         if gen_first and meta_ts:
             # 两者取较早者: 正常 = metadata 早约一局耗时; 若 metadata 被中途重写过则局文件更早
             ts_start_epoch, anchor = (min(gen_first, meta_ts),
@@ -3705,7 +3776,7 @@ def fetch_training_data():
         data['main_phase'] = 'idle'
 
     # 本代实际收齐局数（收集工兵行；≥ 目标局数 = 有工兵多产了零头）
-    for line in reversed(log_lines):
+    for line in reversed(cur_lines):
         m = re.search(r'收集工兵:\s*(\d+)局', line)
         if m:
             data['collected_games'] = int(m.group(1))
@@ -3713,7 +3784,7 @@ def fetch_training_data():
 
     # sim: 优先日志 sim=(实时), 其次 metadata config.sim_count, 兜底 800 (v8 起固定 800)
     sim = None
-    for line in reversed(log_lines):
+    for line in reversed(cur_lines):
         m = re.search(r'sim=(\d+)', line)
         if m:
             sim = int(m.group(1)); break
@@ -3852,7 +3923,7 @@ def fetch_training_data():
         _total_target = (data['worker_count'] * data['worker_games_per_worker']
                          + (data.get('main_episodes_per_iter') or 0))
         _main_done = 0
-        for line in reversed(log_lines):
+        for line in reversed(cur_lines):
             m = re.search(r'代%d\s+局(\d+)/(\d+)' % cur_it, line)
             if m:
                 _main_done = int(m.group(1))

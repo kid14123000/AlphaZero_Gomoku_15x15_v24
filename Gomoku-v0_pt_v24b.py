@@ -1372,9 +1372,15 @@ def train(config=None):
         except Exception as e:
             logging.warning('TensorBoard 写入失败: {}'.format(e))
 
-        # v24b: 工兵由外部启动器管理（常驻轮询 metadata 自动接代）
-        # 原代码每代末用 screen 再起 9 个 → 与人工启动的 9 个重复，共 18 个在产局
-        logging.info('工兵由外部管理，跳过自动 spawn')
+        # ── 重启工兵 ──
+        for wid in range(config.get('worker_count', 9)):
+            # 用 >> 追加日志，避免覆盖旧日志（历史教训: > 会清空旧日志）
+            cmd = 'screen -dmS gomoku_w{} bash -c "{} -u {} {} >> {} 2>&1"'.format(
+                wid, sys.executable,
+                os.path.join(SCRIPT_DIR, 'Gomoku-worker_v24.py'),
+                wid, os.path.join(SCRIPT_DIR, 'worker_v24_{}.log'.format(wid)))
+            os.system(cmd)
+        logging.info('{}个工兵(v24)已重启'.format(config.get('worker_count', 9)))
 
 
 if __name__ == '__main__':
