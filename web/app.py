@@ -3349,7 +3349,7 @@ def ssh_cmd(cmd, host=None, port=None, user=None, pwd=None):
     pwd = pwd or SSH_PASS
     safe_cmd = cmd.replace('"', '\\"')
     script = (
-        'set timeout 25\n'
+        'set timeout 60\n'
         'spawn ssh -o StrictHostKeyChecking=no -p ' + str(port) + ' '
         + user + '@' + host + ' "' + safe_cmd + '"\n'
         'expect "password:"\n'
@@ -3357,7 +3357,7 @@ def ssh_cmd(cmd, host=None, port=None, user=None, pwd=None):
         'expect eof\n'
     )
     try:
-        r = subprocess.run(['expect', '-c', script], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(['expect', '-c', script], capture_output=True, text=True, timeout=70)
         out = r.stdout
         idx = out.find('password:')
         if idx >= 0:
@@ -3443,12 +3443,18 @@ def fetch_training_data():
         "echo '---SHARDS'; ls -l --time-style=+%s '" + GATE_LOG_DIR + "/*_shard*.jsonl' 2>/dev/null "
         "| sort -k6 -n | tail -5",
     ]
-    for i in range(WORKER_NUM):
-        # ★ 2026-11-15: tail -600 —— 工兵日志很小，全量拿回来才能按代聚合黑白胜
-        #   (旧 tail -6 只覆盖最近 2-3 局，白胜率趋势无从谈起)
-        # 用于解析 代/局 进度 与 本代黑白胜负（优化版主进程不再打印对局行）
-        parts.append("echo '===W" + str(i) + "==='; tail -600 '" + WORKER_LOGS[i] + "' 2>/dev/null")
+    # ★ 2026-11-16: 工兵日志不再塞进上面那条大命令 —— 19 个工兵 × tail -600 约 150KB，
+    #   在 ~20KB/s 的链路上会把 expect 的 25s 超时打满 → 输出被截断在后半段，
+    #   后半批工兵在页面上显示成「—」。更糟的是【部分成功】也能通过 got_valid 检查
+    #   （主日志段完整就算有效），于是半成品被当成缓存，页面数字会比真实值少一半。
+    #   改为：主命令只拉文件级信息，工兵日志分 2 批独立 ssh（每批 10 个）。
     raw = ssh_cmd('; '.join(parts))
+    _wraw = []
+    for _b in range(0, WORKER_NUM, 10):
+        _wp = ["echo '===W" + str(i) + "==='; tail -600 '" + WORKER_LOGS[i] + "' 2>/dev/null"
+               for i in range(_b, min(_b + 10, WORKER_NUM))]
+        _wraw.append(ssh_cmd('; '.join(_wp)))
+    raw = raw + '\n' + '\n'.join(_wraw)
 
     # 按 ===TAG=== 切段：re.search 容忍粘连行，标记前后残留（如 } 或 {）分别归还给前/后段
     segs = {}
@@ -4702,6 +4708,16 @@ def fetch_training_data():
     # 现在: 仅在拿到有效数据时替换缓存; 失败则保留上次成功数据 + 标记 ssh_ok=False 供前端提示
     got_valid = bool(data.get('current_it') is not None or data.get('log')
                      or (data.get('loss') or {}).get('iterations'))
+    # ★ 2026-11-16: 再补一道「工兵段完整度」检查 —— SSH 输出被截断时，主日志段可能完整
+    #   而工兵段缺一半，这种半成品会被当成有效数据缓存，页面上就出现
+    #   「进度 49 → 22 倒退」「w5~w18 全是 —」这类假数字。
+    _w_total = data.get('worker_count') or WORKER_NUM or 1
+    _w_got = sum(1 for w in (data.get('workers') or []) if w.get('iter') is not None)
+    data['workers_seen'] = _w_got
+    if got_valid and _w_got == 0 and not data.get('current_game'):
+        # 一个工兵都没解析出来、也没有本代局进度 ⇒ 基本可判定为拉取不完整
+        got_valid = False
+        print(f'[train] 工兵段不完整({_w_got}/{_w_total}), 视为无效拉取, 保留上次缓存')
     with TRAIN_LOCK:
         if got_valid:
             TRAIN_CACHE.clear()
