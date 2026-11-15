@@ -68,7 +68,8 @@ python3 app.py
 ```
 
 - 访问 **http://127.0.0.1:8765**
-- Basic Auth:用户名任意,密码默认 `wuziqi2024`(可用环境变量 `GOMOKU_PASSWORD` 覆盖)
+- **无密码**（默认不校验登录）。要启用口令：`GOMOKU_PASSWORD=xxx python3 app.py`
+- 端口/主机可覆盖：`GOMOKU_WEB_PORT=8785 GOMOKU_WEB_HOST=127.0.0.1 python3 app.py`
 - 长跑前建议 `caffeinate -i python3 app.py`(macOS 防止系统挂起进程导致端口在监听但请求全超时)
 
 ### 远程服务器连接(可选,只有驾驶舱/同步功能需要)

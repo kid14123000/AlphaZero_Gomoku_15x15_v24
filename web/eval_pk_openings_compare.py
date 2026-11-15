@@ -8,7 +8,7 @@ import json, time, base64, urllib.request, urllib.error, sys, os
 from datetime import datetime
 
 API = 'http://127.0.0.1:8765'
-PW = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+PW = os.environ.get('GOMOKU_PASSWORD', '')
 AUTH = 'Basic ' + base64.b64encode(('any:' + PW).encode()).decode()
 
 N_PER = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 8

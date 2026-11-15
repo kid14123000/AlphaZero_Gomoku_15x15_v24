@@ -16,14 +16,18 @@ import time
 app = Flask(__name__, static_folder='static')
 
 # ── 访问密码 ──
-# 从环境变量读取，没设置则用默认
-ACCESS_PASSWORD = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+# ★ 2026-11-15 用户: "不要密码，我自己看，不需要密码"
+#   默认空 = 完全不校验。要恢复口令: GOMOKU_PASSWORD=xxx python app.py
+#   （只监听 127.0.0.1，本来就是本机自己看，加口令只是徒增麻烦）
+ACCESS_PASSWORD = os.environ.get('GOMOKU_PASSWORD', '')
 
 
 def require_auth(f):
-    """HTTP Basic Auth 验证装饰器"""
+    """HTTP Basic Auth 验证装饰器 —— ACCESS_PASSWORD 为空时整体直通（无密码模式）"""
     @wraps(f)
     def decorated(*args, **kwargs):
+        if not ACCESS_PASSWORD:
+            return f(*args, **kwargs)
         auth = request.authorization
         if not auth or auth.password != ACCESS_PASSWORD:
             return make_response(

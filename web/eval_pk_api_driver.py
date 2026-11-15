@@ -9,7 +9,7 @@ import json, time, base64, urllib.request, urllib.error, sys, os
 from datetime import datetime
 
 API = 'http://127.0.0.1:8765'
-PW = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+PW = os.environ.get('GOMOKU_PASSWORD', '')
 AUTH = 'Basic ' + base64.b64encode(('any:' + PW).encode()).decode()
 
 # 与 scripts/rapfi_bench.py 的 OPEN1_POINTS 完全一致: 天元(7,7) 5x5 中心区 r,c in [5,9]

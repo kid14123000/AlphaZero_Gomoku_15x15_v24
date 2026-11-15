@@ -4,7 +4,7 @@
 import json, time, base64, urllib.request, os
 
 API = 'http://127.0.0.1:8765'
-PW = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+PW = os.environ.get('GOMOKU_PASSWORD', '')
 AUTH = 'Basic ' + base64.b64encode(('any:' + PW).encode()).decode()
 
 

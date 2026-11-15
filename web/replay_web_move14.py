@@ -3,7 +3,7 @@
 """用【真 web 测评 API】复跑 open1=(5,6) 那局, 看第14手 Rapfi 落哪 (web 批次里是 L6)。"""
 import json, base64, urllib.request, os, time
 API = 'http://127.0.0.1:8765'
-PW = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+PW = os.environ.get('GOMOKU_PASSWORD', '')
 AUTH = 'Basic ' + base64.b64encode(('any:' + PW).encode()).decode()
 AL = 'ABCDEFGHIJKLMNO'
 def nm(r, c): return '%s%d' % (AL[c], r + 1)

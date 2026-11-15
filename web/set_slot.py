@@ -36,7 +36,7 @@ LOG = os.path.join(ROOT, 'web_v36.log')
 
 
 def _auth_header():
-    pwd = os.environ.get('GOMOKU_PASSWORD', 'wuziqi2024')
+    pwd = os.environ.get('GOMOKU_PASSWORD', '')
     return {'Authorization': 'Basic ' + base64.b64encode(('x:' + pwd).encode()).decode()}
 
 
