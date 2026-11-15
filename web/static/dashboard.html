@@ -281,8 +281,14 @@ function update(d){
     const _mm = d.slot_mismatch
       ? ` ⚠ 服务器实际在跑 ${d.slot_running}（本 web 配置 ${d.slot_config}）→ 修: python3 gomoku_web/set_slot.py ${d.slot_running}`
       : '';
-    _vl.innerHTML=`${TV} 驾驶舱 · 手动刷新 (防SSH限流)`+
-      (_mm?`<span style="color:#f87171;font-weight:600">${_mm}</span>`:'');
+    // ★ 2026-11-16: 槽(路径) 和 变体(在跑什么) 分开显示。
+    //   v24/v24b/v24c 共用同一数据目录，靠环境变量区分 ⇒ 后端从日志自动识别出 data.variant。
+    const _v = d.variant || TV, _vn = d.variant_note || '';
+    _vl.innerHTML = `<b style="color:${_v!==TV?'#fbbf24':'#e2e8f0'}">${_v}</b>`
+      + (_vn?` <span style="color:#38bdf8">· ${_vn}</span>`:'')
+      + (d.variant_open_filter?'':'')
+      + ` · 手动刷新 (防SSH限流)` + ` <span style="color:#475569">(槽 ${TV})</span>`
+      + (_mm?`<span style="color:#f87171;font-weight:600">${_mm}</span>`:'');
   }
 
   // 本代黑白拆解（优化版主进程不再打印对局行 → 从工兵日志聚合）

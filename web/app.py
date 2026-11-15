@@ -2978,6 +2978,10 @@ def api_slot_js():
         'coach_name': cfg.get('coach_name'),
         'coach_note': cfg.get('coach_note'),
         'running_process_slot': TRAIN_VERSION,
+        # ★ 2026-11-16: 变体（v24c 开局过滤等）靠环境变量切换、共用同一目录，
+        #   从最近一次抓取的缓存带出，让回放页标题能显示「v24b/v24c · 开局过滤 ON」
+        'variant': TRAIN_CACHE.get('variant') or cfg.get('slot') or TRAIN_VERSION,
+        'variant_note': TRAIN_CACHE.get('variant_note') or '',
     }
     js = 'window.ACTIVE_SLOT = ' + _json.dumps(payload, ensure_ascii=False) + ';'
     return app.response_class(js, mimetype='application/javascript')
@@ -3742,6 +3746,33 @@ def fetch_training_data():
         import traceback as _tb
         print(f'[train-time] {e}')
         print(_tb.format_exc())
+
+    # ── 运行变体探测（2026-11-16）────────────────────────────────────────────
+    # 槽(用于路径) 和 变体(用于显示) 是两件事：
+    #   v24 / v24b / v24c 共用同一个数据目录 gomoku_checkpoints_v24 和同一个权重后缀 _v24，
+    #   因为训练脚本里 VERSION 常量一直是 "v24"，开关全靠环境变量。
+    #   ⇒ 切变体【不需要】改槽（改了反而找不到目录），但页面上写死 "v24b" 会误导。
+    # 这里从【主日志】推导实际在跑哪个变体：v24c 每局都会打「开局过滤: 第N次尝试通过 ...」。
+    #   只在当前 run 的行里找（日志跨轮追加，旧 run 的开局过滤行不能算到新 run 头上）。
+    variant, vnote = (ACTIVE_SLOT.get('variant') or TRAIN_VERSION), ''
+    _mine = cur_lines if cur_lines else log_lines
+    _of = [l for l in _mine if '开局过滤' in l]
+    if _of:
+        variant = ACTIVE_SLOT.get('variant_if_open_filter') or 'v24c'
+        _m = re.search(r'阈值\s*([\d.]+)', _of[-1])
+        _th = _m.group(1) if _m else '?'
+        _fail = sum(1 for l in _mine if '全未通过' in l)
+        vnote = f'开局过滤 ON · |V|阈值 {_th}'
+        if _fail:
+            vnote += f' · {_fail} 局重抽失败退回0手'
+    elif any('均衡首手' in l for l in _mine):
+        variant = ACTIVE_SLOT.get('variant_if_balanced') or 'v24b'
+        vnote = '均衡首手 ON'
+    data['variant'] = variant
+    data['variant_note'] = vnote
+    data['variant_open_filter'] = bool(_of)
+    data['slot_config'] = TRAIN_VERSION
+    data['slot_mismatch'] = bool(_slot_running and _slot_running != TRAIN_VERSION)
 
     # ── 主进程阶段 ──
     last = log_lines[-1] if log_lines else ''
