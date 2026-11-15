@@ -11,10 +11,9 @@ import sys
 import numpy as np
 import torch
 
-MOD = os.path.expanduser("~/v24b/Gomoku-v0_pt_v24b.py")
-CKPT = os.path.expanduser("~/Downloads/Reinforcement-Learning-Theory-and-Python-"
-                          "Implementation-master/chapter11_alphazero/"
-                          "gomoku_checkpoints_v24/weights_it73_v24.pt")
+MOD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Gomoku-v0_pt_v24b.py")
+CKPT = os.environ.get("V24_CKPT") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "gomoku_checkpoints_v24", "weights_it73_v24.pt")
 spec = importlib.util.spec_from_file_location("gomoku_v24b", MOD)
 M = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(M)
