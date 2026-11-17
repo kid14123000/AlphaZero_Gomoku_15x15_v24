@@ -112,7 +112,9 @@ def build(version, ckpt_dir, workers_only=False, verbose=True):
             add(p, False)
 
     if not iters:
-        print('✗ 没找到任何 pkl —— 检查路径: %s / %s' % (wdir, gdir))
+        print('✗ 没找到任何可解析的 pkl —— 检查路径: %s / %s' % (wdir, gdir))
+        if bad:
+            print('   %d 个文件解析失败，前 3 个：%s' % (len(bad), bad[:3]))
         return None
 
     for it in iters:

@@ -197,7 +197,11 @@ def main():
 
     # ── 4. 重建索引 ──
     print('\n[4/4] 重建索引…')
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'build_replay_index.py'),
+    # 索引脚本要 pandas：优先用项目 .venv 的解释器（系统 python3 常常没有 pandas，
+    # 那时 build_replay_index 会把每个文件都记进 bad 然后报“没找到任何 pkl”，极具误导性）
+    venv_py = os.path.join(PROJ, '.venv', 'bin', 'python')
+    py = venv_py if os.path.exists(venv_py) else sys.executable
+    r = subprocess.run([py, os.path.join(HERE, 'build_replay_index.py'),
                         '--version', version, '--ckpt-dir', local_dir],
                        capture_output=True, text=True)
     print(r.stdout.rstrip())
