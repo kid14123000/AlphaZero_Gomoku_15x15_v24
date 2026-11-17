@@ -1677,9 +1677,12 @@ def api_network_viz():
         # 🐛 修复 (2026-08-23): 原 make_input(canonical) 没传 player → v18 ch2 恒 1(黑视角)
         # 白视角局面(ch0=白) + ch2=1(黑) = 输入矛盾 → value 输出错乱(如白视角局面查成+0.091)
         if hasattr(mod, 'make_input'):
+            # ★ plane3 = 上一手 (2026-11-17 修): stones 是有序落子序列 → 末项即上一手。
+            #   不传时 plane3 恒 0，与训练输入分布不符（实测同一局面 value 差 0.148 / policy 差 8.5pp）
+            _lm_viz = _lm_of(stones_param) if stones_param else (_lm_of(G.get('moves')) or None)
             try:
-                x = torch.tensor(mod.make_input(canonical, player=player)).unsqueeze(0)
-            except TypeError:  # v12/v14 等旧版 make_input 无 player 参数
+                x = torch.tensor(mod.make_input(canonical, last_move=_lm_viz, player=player)).unsqueeze(0)
+            except TypeError:  # v12/v14 等旧版 make_input 无这些参数
                 x = torch.tensor(mod.make_input(canonical)).unsqueeze(0)
         else:
             x = torch.tensor(canonical).unsqueeze(0).unsqueeze(0)
