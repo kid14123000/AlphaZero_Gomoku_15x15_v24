@@ -18,3 +18,4 @@ gomoku_checkpoints_v24/replay_pool_index.json
 gomoku_checkpoints_*/worker_data/
 gomoku_checkpoints_*/game_data/
 gomoku_checkpoints_*/replay_pool_index.json
+probe_planes_out.json

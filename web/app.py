@@ -5001,16 +5001,23 @@ def api_opening_dist():
             return jsonify({'ok': False, 'error': f'未知版本 {version}'})
         _, wdir, mod_path, _ = ver
         wdir_full = os.path.join(PARENT_DIR, wdir)
-        files = glob.glob(os.path.join(wdir_full, f'weights_it*_{version}.pt'))
+        # 权重文件后缀 ≠ 槽名：v24/v24b/v24c 的权重都叫 weights_it{N}_v24.pt
+        # （训练脚本 VERSION 恒为 "v24"，变体只是环境变量）→ 必须用 slot_config 的 weight_suffix
+        try:
+            from slot_config import active_cfg  # noqa: F401
+            wsuf = active_cfg(override=version).get('weight_suffix') or version
+        except Exception:
+            wsuf = version
+        files = glob.glob(os.path.join(wdir_full, f'weights_it*_{wsuf}.pt'))
         its = []
         for f in files:
             # ^ 锚定防双重后缀污染 (weights_it0_v12_v12.pt / weights_it0_v14_v12.pt 不匹配)
-            m = re.search(r'^weights_it(\d+)_' + version + r'\.pt$', os.path.basename(f))
+            m = re.search(r'^weights_it(\d+)_' + wsuf + r'\.pt$', os.path.basename(f))
             if m:
                 its.append((int(m.group(1)), f))
         its.sort()  # 自然序 (数值), 避开字典序 it10<it2 的坑
         if not its:
-            return jsonify({'ok': False, 'error': f'{wdir} 无 {version} 权重'})
+            return jsonify({'ok': False, 'error': f'{wdir} 无 {wsuf} 权重'})
         cache_file = os.path.join(SCRIPT_DIR, 'opening_dist_cache.json')
         cache = {}
         if os.path.exists(cache_file):
