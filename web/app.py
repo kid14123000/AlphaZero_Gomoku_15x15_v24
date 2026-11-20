@@ -977,16 +977,47 @@ def index():
     return resp
 
 
+def _active_weight_version():
+    """活跃槽对应的**权重版本名**（可能 ≠ 槽名）
+
+    🚨 槽名 ≠ 权重文件的版本名：v24 / v24b / v24c 共用同一个
+      gomoku_checkpoints_v24 目录和 weights_it{N}_v24.pt 后缀（训练脚本 VERSION 恒为 v24，
+      变体只是环境变量）。scan_weights() 按路径去重后会把这类权重一律标成 'v24'，
+      所以"按版本筛权重"的页面必须用这个函数的结果做默认值 ——
+      否则活跃槽是 v24b 时下拉选不到任何权重（实测：测评页/出题页落到 v42，列表全空）。
+    """
+    try:
+        from slot_config import active_cfg  # noqa: F401
+        cfg = active_cfg()
+        suf = cfg.get('weight_suffix')
+        ck = cfg.get('ckpt_basename')
+        if suf:
+            for v, _d, _s, _p in VERSIONS:
+                if v == suf:
+                    return v
+        if ck:
+            for v, dirname, _s, _p in VERSIONS:
+                if dirname == ck:
+                    return v
+    except Exception as e:
+        print('[active_weight_version] %s' % e)
+    return TRAIN_VERSION
+
+
 @app.route('/api/weights')
 @require_auth
 def api_weights():
     meta = load_metadata()
     default_sim = meta.get('config', {}).get('sim_count', 50)
+    ws = scan_weights()
     return jsonify({
-        'weights': scan_weights(),
+        'weights': ws,
         'default_sim': default_sim,
         # ★ 当前活跃槽 (2026-09-27): 各页面用它决定默认版本, 换槽不用再改页面 ✗
         'active': TRAIN_VERSION,
+        # ★ 2026-11-21: 真正能用来筛权重的版本名（槽名 v24b → 权重版本 v24）
+        'active_weight_version': _active_weight_version(),
+        'versions': sorted({w['version'] for w in ws}),
         'active_compare': COMPARE_VERSION,
         'active_goal': COACH_GOAL_RATE,
     })
