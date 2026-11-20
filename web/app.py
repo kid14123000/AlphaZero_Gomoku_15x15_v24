@@ -307,6 +307,40 @@ def _agent_predict(agent, board_batch, players=None, last_moves=None):
     return agent.predict(board_batch, **kw)
 
 
+def _pick_from_counts(agent, state_bytes, cnt, board_shape=(15, 15)):
+    """按 MCTS 访问数选点；**访问数打平时用根先验打破平局**
+
+    🚨 2026-11-21 实测的测评页 bug：sim 小于根节点合法点数时（前端默认 sim=100，
+       开局空点 200+），MCTS 把每个候选各访问 1 次就结束 → cnt 全是 1 →
+       np.argmax 取数组第 0 个 = **(0,0) 角落**。我方执白时连走 (0,0)(0,1)(0,2) 即此故 ✗
+       低 sim 下"计数平局"不代表各点等价 —— 网络先验才是有效信号，用它破平。
+    返回 (r, c)；全部为 0 时返回 None。
+    """
+    try:
+        c = np.asarray(cnt, dtype=np.float64)
+        if c.ndim != 2:
+            c = c.reshape(board_shape)
+        flat = c.ravel()
+        if flat.max() <= 0:
+            return None
+        tie = np.flatnonzero(flat == flat.max())
+        idx = int(tie[0])
+        if len(tie) > 1:
+            pri = None
+            try:
+                pri = agent.policy.get(state_bytes) if hasattr(agent, 'policy') else None
+            except Exception:
+                pri = None
+            if pri is not None:
+                p = np.asarray(pri, dtype=np.float64).ravel()
+                if p.size == flat.size:
+                    idx = int(tie[int(np.argmax(p[tie]))])
+        return divmod(idx, board_shape[1])
+    except Exception as _e:
+        print('[pick_from_counts] %s' % _e)
+        return None
+
+
 def _lm_of(stones):
     """从落子序列(有序)取"最后一手" → (r,c); 空则 None
 
@@ -421,9 +455,12 @@ def _trace_initial_moves(weight_file, board, player, n_trace=30, snap_every=5, b
             valid = t_agent.valid.get(s)
             if count is not None and valid is not None:
                 cntv = count * valid
-                # 本轮根选点: 访问数最大的点（本轮它+1）
-                idx = int(np.argmax(cntv.ravel()))
-                r, c = divmod(idx, bs)
+                # 本轮根选点: 访问数最大的点（平局用先验破平，见 _pick_from_counts）
+                _pk = _pick_from_counts(t_agent, s, cntv, board.shape)
+                if _pk is None:
+                    continue
+                r, c = _pk
+                idx = r * bs + c
                 root_moves.append({'r': int(r), 'c': int(c)})
                 # 快照
                 if (i + 1) % snap_every == 0 or i == n_trace - 1:
@@ -609,8 +646,9 @@ def collect_decision_info(agent, board, player, move_r, move_c, greedy=True, las
                 info['mcts_top'].append({'r': int(r), 'c': int(c),
                                          'visits': int(count.ravel()[idx]),
                                          'q': round(float(q.ravel()[idx]), 3)})
-        # 最优候选 = 访问最多的点（贪心会下的）
-        best_idx = int(np.argmax(cntv.ravel()))
+        # 最优候选 = 访问最多的点（贪心会下的）；平局用先验破平
+        _bp = _pick_from_counts(agent, s, cntv, board.shape)
+        best_idx = (_bp[0] * bs + _bp[1]) if _bp else int(np.argmax(cntv.ravel()))
         br, bc = divmod(best_idx, bs)
         info['best'] = {'r': int(br), 'c': int(bc),
                         'visits': int(count.ravel()[best_idx]),
@@ -2299,8 +2337,9 @@ def api_mcts_viz():
                     'visits': int(cntv.ravel()[j]),
                     'pct': round(float(prob.ravel()[j]) * 100, 1),
                     'q': round(float(t_agent.q.get(s).ravel()[j]), 3)} for j in order]
-            # 最终决策 = argmax
-            best_idx = int(np.argmax(cntv.ravel()))
+            # 最终决策 = argmax（平局用先验破平，见 _pick_from_counts）
+            _bp = _pick_from_counts(t_agent, s, cntv, (15, 15))
+            best_idx = (_bp[0] * 15 + _bp[1]) if _bp else int(np.argmax(cntv.ravel()))
             best = {'r': best_idx // 15, 'c': best_idx % 15,
                     'visits': int(cntv.ravel()[best_idx])}
         else:
@@ -2519,23 +2558,56 @@ def game9_page():
 import re as _re
 import threading as _threading   # 模块顶层需要 (EVAL_LOCK 初始化在 import threading 之前)
 
-RAPFI_BIN = os.path.expanduser('~/rapfi/run/pbrain-rapfi')
-RAPFI_CONFIG = os.path.expanduser('~/rapfi/run/config.toml')
+def _find_rapfi_dir():
+    """定位 Rapfi 安装目录（必须同时有 pbrain-rapfi 和 config.toml）
+
+    🚨 2026-11-21: 原代码把路径写死 ~/rapfi/run —— 那台机器上根本没有这个目录，
+       Rapfi 实际装在 ~/rapfi_run（含 config.toml / config_d1..d12.toml / *.bin），
+       于是 /api/eval/start 一律报 [Errno 2] config.toml 不存在，测评页完全起不来。
+    候选顺序: 环境变量 GOMOKU_RAPFI_DIR → 几个常见安装位置
+    """
+    cands = []
+    env = os.environ.get('GOMOKU_RAPFI_DIR')
+    if env:
+        cands.append(os.path.expanduser(env))
+    cands += [os.path.expanduser('~/rapfi_run'),
+              os.path.expanduser('~/rapfi/run'),
+              os.path.expanduser('~/rapfi'),
+              os.path.join(os.path.dirname(SCRIPT_DIR), 'rapfi_run')]
+    for d in cands:
+        if (os.path.isfile(os.path.join(d, 'pbrain-rapfi'))
+                and os.path.isfile(os.path.join(d, 'config.toml'))):
+            return d
+    return cands[0]        # 都不存在 → 返回首选路径, 让报错信息指得准
+
+
+RAPFI_DIR = _find_rapfi_dir()
+RAPFI_BIN = os.path.join(RAPFI_DIR, 'pbrain-rapfi')
+RAPFI_CONFIG = os.path.join(RAPFI_DIR, 'config.toml')
+RAPFI_TIMEOUT_TURN = int(os.environ.get('GOMOKU_RAPFI_TIMEOUT_TURN', '2000'))  # ms/手
 EVAL_LOCK = _threading.Lock()   # 防并发 step (前端轮询+sim大时请求会堆积)
 EVAL_STATE = {'active': False, 'board': None, 'current': 1, 'stones': [],
               'agent': None, 'engine': None, 'we_black': True, 'history': [],
               'winner': None, 'moves': 0, 'config': {}, 'wr_history': []}
 
 def _set_rapfi_depth(depth, message_mode='none'):
-    """设置 Rapfi 难度 + 输出模式（段感知改写，命中数断言）
+    """按难度生成 config_d{N}.toml 并返回文件名（**不改 config.toml**）
 
-    🚨 2026-09-26 用户报"测评页老是无响应"的根因（实测 dump 原始 stdout 确认）:
-      本地 config 的 message_mode 被留成 "brief" → mac 持久模式下引擎**不按步回坐标**:
-        第1手 20s 内无任何坐标输出; 第2手起坐标**滞后一手**(拿到的是上一手的答案, 连续两手同一坐标)
-      → web eval 每步干等 _read_line 30s 超时 / 拿到过期着法 → 页面卡死 ✗
-      message_mode="none": 坐标 1.77s 立即返回 ✓
-    → 每次开测强制写回 none, 避免被历史污染的 config 再坑
+    ⚠️ 历史: 旧实现在每局开始都原地改写 config.toml 的 max_search_depth/message_mode
+      (因为 message_mode 被留成 "brief" 时引擎坐标会滞后一手 → 测评页卡死)。
+      那样做会把用户手调的配置覆盖掉，而且直接 open(...,'w') 一旦写坏就把文件清成
+      0 字节 → 引擎退回默认参数、乱报 +M3（本机实踩过一次）。
+    🚨 2026-11-21 重写：以 config.toml 为模板生成独立文件 config_d{N}.toml，
+      **先写 .tmp 再 os.replace 原子替换**，config.toml 一个字节都不动。
+    返回可直接传给 `pbrain-rapfi --config=` 的文件名。
     """
+    dst = os.path.join(RAPFI_DIR, 'config_d%d.toml' % int(depth))
+    if os.path.isfile(dst):
+        return os.path.basename(dst)          # 已有（用户自己留的 d1..d12）直接用
+    if not os.path.isfile(RAPFI_CONFIG):
+        raise RuntimeError(
+            'Rapfi 未安装或路径不对：找不到 %s\n'
+            '把 Rapfi 目录路径写进环境变量 GOMOKU_RAPFI_DIR，或放到 ~/rapfi_run/' % RAPFI_CONFIG)
     with open(RAPFI_CONFIG) as f:
         lines = f.read().split('\n')
     cur, out = None, []
@@ -2545,7 +2617,7 @@ def _set_rapfi_depth(depth, message_mode='none'):
         if st.startswith('[') and st.endswith(']'):
             cur = st[1:-1]
         elif cur == 'search' and _re.match(r'\s*max_search_depth\s*=', line):
-            out.append('max_search_depth = {}'.format(depth))
+            out.append('max_search_depth = {}'.format(int(depth)))
             hits['max_search_depth'] += 1
             continue
         elif cur == 'general' and _re.match(r'\s*message_mode\s*=', line):
@@ -2554,20 +2626,45 @@ def _set_rapfi_depth(depth, message_mode='none'):
             continue
         out.append(line)
     if hits['max_search_depth'] != 1 or hits['message_mode'] != 1:
-        raise RuntimeError('rapfi config 改写异常: %s (各应命中 1 次)' % hits)
-    with open(RAPFI_CONFIG, 'w') as f:
+        raise RuntimeError('rapfi config 生成异常: %s (各应命中 1 次)' % hits)
+    tmp = dst + '.tmp'
+    with open(tmp, 'w') as f:
         f.write('\n'.join(out))
+    os.replace(tmp, dst)                      # 原子替换, 不会留下半个文件
+    return os.path.basename(dst)
 
 class _RapfiEngine:
-    def __init__(self):
+    """Rapfi 引擎进程（pbrain 协议）
+
+    🚨 2026-11-21 对齐 ~/pk_ladder/rapfi_player.py（本项目实测跑通的那份）：
+      · 用 `--config=config_d{N}.toml` 传难度，**不原地改写 config.toml**
+      · START 后面补 INFO rule / timeout_turn / timeout_match —— 缺了这些引擎
+        走自己的默认时间预算，depth 设多少都是 2ms 出招
+      · Apple Silicon 上二进制是 x86_64，用 `arch -x86_64` 显式走 Rosetta
+      · who 用**相对引擎**语义（自己=1 / 对手=2），与 pk_ladder 一致
+    """
+    def __init__(self, depth=5, my_color=1):
+        self.depth = int(depth)
+        self.my_color = int(my_color)
+        self.cfg_name = None
         self.p = None
         self.start_new()
+
+    def set_color(self, color):
+        self.my_color = int(color)
+
     def start_new(self):
         if self.p:
             try: self.p.kill()
             except Exception: pass
-        self.p = subprocess.Popen([RAPFI_BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  text=True, bufsize=1, cwd=os.path.dirname(RAPFI_BIN))
+        self.cfg_name = _set_rapfi_depth(self.depth, 'none')
+        cmd = []
+        if sys.platform == 'darwin':
+            cmd += ['arch', '-x86_64']      # x86_64 二进制 → Rosetta
+        cmd += [RAPFI_BIN, '--config=' + self.cfg_name]
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL,
+                                  text=True, bufsize=1, cwd=RAPFI_DIR)
         # 启动横幅: 读到静默为止(最多 3s) —— 旧版固定读 2 行, 引擎行数一变就协议错位 ✗
         import select as _sel
         _end = time.time() + 3.0
@@ -2577,6 +2674,8 @@ class _RapfiEngine:
                 break
             if not self.p.stdout.readline():
                 break
+        self.start(15)
+
     def _read_line(self, timeout=30):
         import select as _sel
         end = time.time() + timeout
@@ -2590,13 +2689,20 @@ class _RapfiEngine:
                     return line
             if self.p.poll() is not None: return None
         return None
+
     def start(self, size=15):
-        self.p.stdin.write('START {}\n'.format(size)); self.p.stdin.flush()
+        self.p.stdin.write('START {}\n'.format(size))
+        self.p.stdin.write('INFO rule 0\n')                       # 0 = freestyle(无禁手)
+        self.p.stdin.write('INFO timeout_turn {}\n'.format(RAPFI_TIMEOUT_TURN))
+        self.p.stdin.write('INFO timeout_match 0\n')
+        self.p.stdin.flush()
         return self._read_line()
+
     def move(self, stones):
         lines = ['BOARD']
         for r, c, col in stones:
-            lines.append('{},{},{}'.format(c, r, 1 if col == 1 else 2))
+            # 相对引擎: 自己的子 = 1, 对手 = 2 (与 pk_ladder/rapfi_player.py 一致)
+            lines.append('{},{},{}'.format(c, r, 1 if col == self.my_color else 2))
         lines.append('DONE')
         _body = '\n'.join(lines) + '\n'
         try:
@@ -2606,8 +2712,7 @@ class _RapfiEngine:
             #   原来直接冒到 Flask 变 500 (日志一堆 traceback ✗)。这里重启引擎重试一次 ✓
             print('[rapfi] 引擎管道断了 (%s) → 重启引擎重试' % _e)
             try:
-                self.start_new()
-                self.start(15)          # 新进程需要重新 START
+                self.start_new()        # 内部已含 START + INFO，不要再单独 start(15)
                 self.p.stdin.write(_body); self.p.stdin.flush()
             except Exception as _e2:
                 print('[rapfi] 重启引擎后仍失败: %s' % _e2)
@@ -2615,15 +2720,25 @@ class _RapfiEngine:
         resp = self._read_line()
         if resp is None: return None
         parts = resp.split(',')
-        if len(parts) >= 2 and parts[0] != '0':
+        if len(parts) >= 2:
             try:
-                mv = (int(parts[1]), int(parts[0]))
+                x, y = int(parts[0]), int(parts[1])
             except ValueError:
                 return None
+            # 🚨 2026-11-21 修的踩坑: 原判断 `parts[0] != '0'` 把 **x=0 的所有着法**
+            #   （最左一列）都当成"无着"丢掉 → 引擎明明回了 0,7 却判 engine_error。
+            #   pbrain 协议里只有**负数**才是认输/无着（见 ~/pk_ladder/rapfi_player.py）。
+            if x < 0 or y < 0:
+                print('[rapfi] 引擎认输/无着: %r' % resp)
+                return None
+            mv = (y, x)                     # 协议是 x,y(先列后行) → (r,c)
             # ★ 空位校验 (2026-09-26): message_mode 被污染时引擎会回"上一手的坐标"(滞后响应),
             #   落在已有子上 → 判引擎异常, 绝不把废着法塞进棋局(否则整局静默走歪)
             if any(mv[0] == r and mv[1] == c for r, c, _ in stones):
                 print('[rapfi] 收到已占位坐标 %s (疑似滞后/错位响应) → 判引擎异常' % (mv,))
+                return None
+            if not (0 <= mv[0] < 15 and 0 <= mv[1] < 15):
+                print('[rapfi] 坐标越界 %s' % (mv,))
                 return None
             return mv
         return None
@@ -2648,17 +2763,17 @@ def api_eval_start():
         temperature = max(0.05, min(5.0, float(data.get('temperature', 0.05))))
         if not weight:
             return jsonify({'ok': False, 'error': '请选择权重'})
+        if not os.path.isfile(RAPFI_BIN):
+            return jsonify({'ok': False,
+                            'error': 'Rapfi 引擎不存在: %s（设环境变量 GOMOKU_RAPFI_DIR 指向安装目录）' % RAPFI_BIN})
         # 清理旧状态
         if EVAL_STATE.get('engine'):
             try: EVAL_STATE['engine'].close()
             except Exception: pass
-        # 设置 rapfi 难度
-        _set_rapfi_depth(depth)
         # 创建我方 agent
         agent, _ = make_agent(weight, sim)
-        # 创建 rapfi 引擎
-        engine = _RapfiEngine()
-        engine.start(15)
+        # 创建 rapfi 引擎（难度走 --config=config_d{N}.toml；执色 = 我方反色）
+        engine = _RapfiEngine(depth=depth, my_color=(-1 if we_black else 1))
         # 初始化棋盘
         import gym
         env = gym.make('Gomuku-v0')
@@ -2759,7 +2874,12 @@ def api_eval_step():
             cnt = agent.count[s]
             temp = st['config'].get('temperature', 0.05)
             if temp <= 0.05:
-                action = tuple(np.unravel_index(int(np.argmax(cnt.ravel())), (15, 15)))
+                # ★ 2026-11-21: 平局用先验破平 —— sim 小于空点数时 count 全 1，
+                #   原来 np.argmax 会稳定选 (0,0) 角落（我方执白时实测连走 (0,0)(0,1)(0,2)）
+                _pick = _pick_from_counts(agent, s, cnt, board.shape)
+                if _pick is None:
+                    return jsonify({'ok': False, 'error': '搜索无有效着法', 'state': _eval_state()})
+                action = _pick
             else:
                 # 温度采样: count 分布 ^(1/T) 归一化后采样 (与对弈页同语义)
                 pv = cnt.astype(np.float64).ravel()
@@ -3061,9 +3181,10 @@ def _run_analysis(pos_name, stones, weight, sim):
             br = bc = None
             cold = False
             if cnt is not None and qtab is not None:
-                # best = argmax(访问数) = eval 贪心最强应对点 (与有子处 count=0 不冲突)
+                # best = argmax(访问数) = eval 贪心最强应对点（平局用先验破平）
                 cntf = np.asarray(cnt, dtype=np.float32)
-                best_idx = int(np.argmax(cntf.ravel()))
+                _bp = _pick_from_counts(agent, sbytes, cntf, (15, 15))
+                best_idx = (_bp[0] * 15 + _bp[1]) if _bp else int(np.argmax(cntf.ravel()))
                 br, bc = best_idx // 15, best_idx % 15
                 best_qa = round(float(qtab.ravel()[best_idx]), 4)
                 # actual = 棋谱实际落子点 (可能 ≠ argmax)
