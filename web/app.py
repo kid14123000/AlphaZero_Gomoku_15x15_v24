@@ -84,6 +84,10 @@ VERSIONS = [
     #   要恢复某个历史版本：把它的 Gomoku-v0_pt_vNN.py 放进本目录或 ../legacy/versions/ 后加回这里。
     ('v24', 'gomoku_checkpoints_v24', 'Gomoku-v0_pt_v24.py',  'v24'),
     ('v24b', 'gomoku_checkpoints_v24', 'Gomoku-v0_pt_v24b.py', 'v24b'),
+    # ★ 2026-11-22: v24d 用的是**同一个目录/同一个权重后缀**（脚本内 VERSION 恒为 "v24"），
+    #   ✅ 但代码文件是 Gomoku-v0_pt_v24b.py 的最新版（内含 v24d 的 BAL3 逻辑，md5 与服务器一致）。
+    #   放在 v24 之后：scan_weights 按 path 去重，权重标签仍是 [v24]，与文件名相符。
+    ('v24d', 'gomoku_checkpoints_v24', 'Gomoku-v0_pt_v24b.py', 'v24d'),
 ]
 
 _mod_cache = {}
@@ -3485,11 +3489,13 @@ REPLAY_POOL_DIR = f'{SSH_CHECKPOINT_DIR}/replay_pool'         # 本轮回放池 
 # 熔断器参数 (与 start_vNN.sh 默认一致; 日志里也会印, 以日志为准)
 SPIRAL_RISE, SPIRAL_THR, SPIRAL_HEALTHY = 3, 0.25, 0.15
 # 各槽的【达标线】与【教练来源】(页面直接用; 换槽自动带出)
-VERSION_GOALS = {'v38': 0.55, 'v39': 0.80, 'v40': 0.30, 'v41': 0.30, 'v42': 0.60, 'v24b': 0.30}
+VERSION_GOALS = {'v38': 0.55, 'v39': 0.80, 'v40': 0.30, 'v41': 0.30, 'v42': 0.60,
+                 'v24b': 0.30, 'v24d': 0.30}
 VERSION_COACH = {'v38': 'A2 = v39 it39 (第二轮教练: 黑)', 'v39': "A2' = v38 it77 (第三轮教练: 白)",
                  'v40': '无教练 (纯自对弈单通道线)', 'v41': '无教练 (v40+梯度检查点, 单通道)',
                  'v42': '教练法+自动换边 (学生达标即换边, 颜色动态)',
-                 'v24b': '无教练 (纯自对弈; 黑方空盘首手走 |value| 最小的均衡手)'}
+                 'v24b': '无教练 (纯自对弈; 黑方空盘首手走 |value| 最小的均衡手)',
+                 'v24d': '无教练 (纯自对弈; BAL3 第N手强制均衡: TOPK20/VTH0.35/STEP3)'}
 if ACTIVE_SLOT.get('coach_note'):
     VERSION_COACH[TRAIN_VERSION] = ACTIVE_SLOT['coach_note']
 COACH_GOAL_RATE = ACTIVE_SLOT['goal']
@@ -3607,10 +3613,14 @@ def fetch_training_data():
     #   后半批工兵在页面上显示成「—」。更糟的是【部分成功】也能通过 got_valid 检查
     #   （主日志段完整就算有效），于是半成品被当成缓存，页面数字会比真实值少一半。
     #   改为：主命令只拉文件级信息，工兵日志分 2 批独立 ssh（每批 10 个）。
+    # ★ 2026-11-22: tail -600 → -200。工兵日志每行带时间戳、解析只要"最近的状态行"，
+    #   600 行 ≈ 60KB/批，2 批就是 120KB，在 ~13KB/s 的链路上光传输就要 10s+，
+    #   叠加主命令后 /api/training 实测 65s → 页面在轮询窗口内一直空白 ✗。
+    #   200 行 ≈ 20KB/批，仍覆盖最近 1~2 代（每局约 8~12 行）。
     raw = ssh_cmd('; '.join(parts))
     _wraw = []
     for _b in range(0, WORKER_NUM, 10):
-        _wp = ["echo '===W" + str(i) + "==='; tail -600 '" + WORKER_LOGS[i] + "' 2>/dev/null"
+        _wp = ["echo '===W" + str(i) + "==='; tail -200 '" + WORKER_LOGS[i] + "' 2>/dev/null"
                for i in range(_b, min(_b + 10, WORKER_NUM))]
         _wraw.append(ssh_cmd('; '.join(_wp)))
     raw = raw + '\n' + '\n'.join(_wraw)
@@ -3660,6 +3670,34 @@ def fetch_training_data():
                 data['run_start_time'] = _m.group(1)
                 break
     data['run_start_ts'] = run_start_ts
+
+    # 🚨 2026-11-22: 工兵日志也是【跨 run 追加】的，而工兵解析取的是"尾部出现的最大代"。
+    #   实测：v24d 从 it0 重训、主日志只有 1 条 config、worker_data 最大代=1，
+    #   但工兵日志尾部还留着上一轮 v24c 的「工兵N 代233 局x/10」→ 页面显示 代234/233，
+    #   与真实代次差一个 run ✗（比主日志污染更隐蔽：主日志靠 config 行能切，工兵日志没有）。
+    #   修法：工兵日志每行都有 `YYYY-MM-DD HH:MM:SS` 时间戳 ⇒ 只保留【本次 run 启动之后】的行。
+    #   无时间戳的续行按"上一条是否保留"跟随，避免把旧 run 的多行输出零碎带进来。
+    if run_start_ts:
+        from datetime import datetime as _d3
+        _w_kept, _w_dropped = 0, 0
+        for _k in [k for k in segs if k.startswith('W') and k[1:].isdigit()]:
+            _out, _stale = [], False
+            for _l in segs[_k]:
+                _m = re.match(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', _l)
+                if _m:
+                    try:
+                        _ts = _d3.strptime(_m.group(1), '%Y-%m-%d %H:%M:%S').timestamp()
+                        _stale = _ts < run_start_ts
+                    except ValueError:
+                        _stale = False
+                if _stale:
+                    _w_dropped += 1
+                    continue
+                _out.append(_l)
+                _w_kept += 1
+            segs[_k] = _out
+        data['worker_lines_kept'] = _w_kept
+        data['worker_lines_stale_dropped'] = _w_dropped
 
 
     # ── metadata 提前解析（当前代 + 运行配置都要用） ──
@@ -3911,8 +3949,19 @@ def fetch_training_data():
     #   只在当前 run 的行里找（日志跨轮追加，旧 run 的开局过滤行不能算到新 run 头上）。
     variant, vnote = (ACTIVE_SLOT.get('variant') or TRAIN_VERSION), ''
     _mine = cur_lines if cur_lines else log_lines
+    # ★ 2026-11-22: 先认【启动横幅】—— 训练脚本自己在第一行打 `=== v24d 启动 ... ===`，
+    #   这是唯一权威来源。v24d 起新机制（BAL3 第N手强制均衡）既没有「开局过滤」行、
+    #   也没有「均衡首手」行，只靠下面两个旧判据会一路退化成 ACTIVE_SLOT 里的 v24b ✗
+    #   横幅是每次启动的**第一行**，位于 config 行之前 ⇒ 不在 cur_lines 里，
+    #   必须扫全量日志并取**最后一条**（追加模式下越靠后越新）。
+    for _l in reversed(log_lines):
+        _m = re.search(r'===\s*(v2\w+)\s*启动\s*(.*?)\s*===', _l)
+        if _m:
+            variant = _m.group(1)
+            vnote = ('启动横幅: ' + _m.group(2)).strip()
+            break
     _of = [l for l in _mine if '开局过滤' in l]
-    if _of:
+    if _of and not vnote:
         variant = ACTIVE_SLOT.get('variant_if_open_filter') or 'v24c'
         _m = re.search(r'阈值\s*([\d.]+)', _of[-1])
         _th = _m.group(1) if _m else '?'
@@ -3920,9 +3969,12 @@ def fetch_training_data():
         vnote = f'开局过滤 ON · |V|阈值 {_th}'
         if _fail:
             vnote += f' · {_fail} 局重抽失败退回0手'
-    elif any('均衡首手' in l for l in _mine):
+    elif any('均衡首手' in l for l in _mine) and not vnote:
         variant = ACTIVE_SLOT.get('variant_if_balanced') or 'v24b'
         vnote = '均衡首手 ON'
+    # BAL3 机制兜底说明（v24d 起）：横幅里已带 TOPK/VTH/STEP，这里只在没拿到横幅时补一句
+    if not vnote and re.match(r'v24[d-z]', str(variant)):
+        vnote = 'BAL3 第N手强制均衡 ON'
     data['variant'] = variant
     data['variant_note'] = vnote
     data['variant_open_filter'] = bool(_of)
