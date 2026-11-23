@@ -3577,6 +3577,14 @@ def fetch_training_data():
     # LOG 拉全量 (training_v12.log, 用于解析全历史 loss 三条线; tail -200 只够本代)
     parts = [
         "echo '===LOG==='; cat '" + TRAINING_LOG + "' 2>/dev/null | tail -4000",
+        # ★ 2026-11-23: 本次 run 的启动时刻，**不能**只靠 LOG 窗口里找最后一条 config 行 ——
+        #   训练跑满一天后 tail -4000 已经装不下那条 config（实测 log_since/run_start 全为 None），
+        #   于是工兵日志的"跨 run 时间戳过滤"静默失效。这里让服务器直接回传最后 5 行
+        #   带时间戳的上下文（含 config 行本身），前端从里面取最后一个时间戳当 run_start。
+        "echo '===RUNSTART==='; grep -B4 '^config:' '" + TRAINING_LOG + "' 2>/dev/null | tail -5; "
+        #   ⚠️ 不能用 grep '启动' —— 日志里还有一行「INFO v2 训练启动, device=cuda」，
+        #   tail -1 会抓到它而不是横幅 ⇒ 必须精确锚定 `^=== v2`。
+        "echo '---BANNER'; grep -a '^=== v2' '" + TRAINING_LOG + "' 2>/dev/null | tail -1",
         "echo '===META==='; cat '" + SSH_CHECKPOINT_DIR + "/metadata.json'",
         "echo '===CK==='; ls '" + SSH_CHECKPOINT_DIR + "'/weights_it*.pt 2>/dev/null",
         "echo '===EXP==='; ls '" + SSH_CHECKPOINT_DIR + "'/worker_data/iter*.pkl 2>/dev/null",
@@ -3670,6 +3678,23 @@ def fetch_training_data():
                 data['run_start_time'] = _m.group(1)
                 break
     data['run_start_ts'] = run_start_ts
+
+    # ★ 2026-11-23: 兜底 —— 若 LOG 窗口里找不到 config 行（训练跑久了必然如此），
+    #   用 ===RUNSTART=== 段（服务器 grep -B4 '^config:' | tail -5）里的最后一个时间戳。
+    if not run_start_ts:
+        from datetime import datetime as _d4
+        _rs = [l for l in segs.get('RUNSTART', []) if l.strip()]
+        for _l in reversed(_rs):
+            _m = re.match(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', _l)
+            if _m:
+                try:
+                    run_start_ts = _d4.strptime(_m.group(1), '%Y-%m-%d %H:%M:%S').timestamp()
+                    data['run_start_time'] = _m.group(1)
+                    data['run_start_source'] = 'RUNSTART段(LOG窗口外)'
+                except ValueError:
+                    pass
+                break
+        data['run_start_ts'] = run_start_ts
 
     # 🚨 2026-11-22: 工兵日志也是【跨 run 追加】的，而工兵解析取的是"尾部出现的最大代"。
     #   实测：v24d 从 it0 重训、主日志只有 1 条 config、worker_data 最大代=1，
@@ -3954,7 +3979,11 @@ def fetch_training_data():
     #   也没有「均衡首手」行，只靠下面两个旧判据会一路退化成 ACTIVE_SLOT 里的 v24b ✗
     #   横幅是每次启动的**第一行**，位于 config 行之前 ⇒ 不在 cur_lines 里，
     #   必须扫全量日志并取**最后一条**（追加模式下越靠后越新）。
-    for _l in reversed(log_lines):
+    #   ★ 2026-11-23: 日志跑久后 tail -4000 也装不下横幅 ⇒ 再用 ===RUNSTART=== 段里的
+    #   `---BANNER` 兜底（服务器 grep '启动' | tail -1，永远拿得到最新那条）。
+    _banners = [l for l in log_lines if '启动' in l and '===' in l]
+    _banners += [l for l in segs.get('RUNSTART', []) if '启动' in l and '===' in l]
+    for _l in reversed(_banners):
         _m = re.search(r'===\s*(v2\w+)\s*启动\s*(.*?)\s*===', _l)
         if _m:
             variant = _m.group(1)
