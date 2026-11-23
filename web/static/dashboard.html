@@ -306,7 +306,9 @@ function update(d){
   //   工兵数: 用后端 worker_cells = max(配置值, 实际拉到的工兵段) —— v42 配置 10 但实跑 20+ ✗
   //   每工兵目标: 用 metadata.worker_games_per_worker 真值 (v42=11), 不再用均摊估算 ✗
   unitSub.textContent=`主进程(调度+训练, 本代 ${mainGames} 局) + ${d.worker_cells||wc} 工兵`
-    + ` · 每工兵目标 ${d.worker_games_per_worker||'?'} 局 (每代 ${target} 局)`;
+    + ` · 每工兵配额 ${d.worker_games_per_worker||'?'} 局 (本代目标 ${target} 局`
+    + (((d.worker_cells||wc)*(d.worker_games_per_worker||0) > target) ? ' · 动态凑满就收' : '')
+    + ')';
 
   const exp=document.getElementById('lastUpd');
   exp.textContent=`${d.time||''} · ${d.checkpoints?.length||0}个权重 · ${d.experiences?.length||0}代经验`
