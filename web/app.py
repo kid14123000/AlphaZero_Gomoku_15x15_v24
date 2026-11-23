@@ -3576,7 +3576,10 @@ def fetch_training_data():
     # 一次连接拉取全部数据，用 ===TAG=== 分隔（echo 自带换行；PTY 下 \r 可能把上段末尾与 tag 粘成一行，切段时归还前后缀）
     # LOG 拉全量 (training_v12.log, 用于解析全历史 loss 三条线; tail -200 只够本代)
     parts = [
-        "echo '===LOG==='; cat '" + TRAINING_LOG + "' 2>/dev/null | tail -4000",
+        # ★ 2026-11-23: 4000 → 1500 行。日志里「等待工兵 X/Y」每秒一条，4000 行≈260KB，
+        #   在一次 ssh 里占比最大、把 /api/training 拖到 40s+（超页面轮询窗口）。
+        #   当前状态只需最后几行；run_start/config/横幅已由 ===RUNSTART=== 段单独抓 ⇒ 1500 足够。
+        "echo '===LOG==='; cat '" + TRAINING_LOG + "' 2>/dev/null | tail -800",
         # ★ 2026-11-23: 本次 run 的启动时刻，**不能**只靠 LOG 窗口里找最后一条 config 行 ——
         #   训练跑满一天后 tail -4000 已经装不下那条 config（实测 log_since/run_start 全为 None），
         #   于是工兵日志的"跨 run 时间戳过滤"静默失效。这里让服务器直接回传最后 5 行
@@ -3587,10 +3590,33 @@ def fetch_training_data():
         "echo '---BANNER'; grep -a '^=== v2' '" + TRAINING_LOG + "' 2>/dev/null | tail -1",
         "echo '===META==='; cat '" + SSH_CHECKPOINT_DIR + "/metadata.json'",
         "echo '===CK==='; ls '" + SSH_CHECKPOINT_DIR + "'/weights_it*.pt 2>/dev/null",
-        "echo '===EXP==='; ls '" + SSH_CHECKPOINT_DIR + "'/worker_data/iter*.pkl 2>/dev/null",
+        # 🚨 2026-11-23: EXP 从「列出每个 pkl 路径」改成「按代聚合计数」。
+        #   原命令 `ls .../iter*.pkl` 在 30+ 代后要吐 3000+ 行(≈180KB)，在 ~13KB/s 链路上
+        #   会把整段 raw 输出顶到截断 ⇒ 后面的 ---GENSTAT / ---METASTAT 全丢，
+        #   表现为 gen_now=None、本代时间锚/ETA 全部消失 ✗
+        "echo '===EXP==='; ls '" + SSH_CHECKPOINT_DIR + "'/worker_data/iter*.pkl 2>/dev/null "
+        "| sed 's#.*/iter##; s#_.*##' | sort -n | uniq -c",
         # 攒批推理服务：近 4 条统计行 + socket 是否存在 (1=在, 0=无)
         "echo '===INF==='; tail -4 '" + INFER_LOG + "' 2>/dev/null; echo '---SOCK'; "
         "ls -l '" + INFER_SOCK + "' 2>/dev/null | wc -l",
+        # ★ 2026-11-23: 原先这些走「第二次 ssh 连接」，实测会被 AutoDL 限流返回空，
+        #   连带 _slot_running 未定义 → 整段代次时间/ETA 丢失。全部并入本条连接。
+        "date '+%Y-%m-%d %H:%M:%S'; date '+%s'; "
+        "grep -a '个工兵(v' '" + TRAINING_LOG + "' | tail -1; "
+        "echo '---START2'; grep -a '训练启动' '" + TRAINING_LOG + "' | tail -1; "
+        "echo '---INFAGE'; stat -c %Y '" + INFER_LOG + "' 2>/dev/null; "
+        # 本代真实产局起点：按【版本序】取最新代的文件 mtime（`ls` 是字典序会取到 iter9 ✗）
+        "echo '---GENSTAT'; stat -c '%Y|%n' " + SSH_CHECKPOINT_DIR +
+        "/worker_data/iter*.pkl 2>/dev/null | sort -t'|' -k2 -V | tail -40; "
+        "echo '---METASTAT'; stat -c %Y " + SSH_CHECKPOINT_DIR + "/metadata.json 2>/dev/null; "
+        # 🚨 这里严禁写方括号 / 引号包裹的 pgrep 模式：
+        #   ssh_cmd 是把命令拼进 expect 的 Tcl 脚本体里的，`[G]omoku` 会被 Tcl 当成
+        #   命令替换 → "invalid command name G" → expect 秒退，**整条连接返回空** ✗
+        #   自匹配那条 bash -c 行改由 Python 侧过滤（含 pgrep / bash -c / === 一律丢弃）。
+        # 🚨 2026-11-23: 训练主进程命令行是 `python -u run_quick.py`（Gomoku-v0_pt_vNN.py 只是被
+        #   import 的模块、工兵才是 Gomoku-worker_vNN.py）⇒ pgrep Gomoku-v0_pt 永远匹配不到主进程，
+        #   slot_running 恒 None。改为按 run_quick 匹配（无引号无方括号，Tcl 安全）。
+        "echo '---SLOTRUN'; ps -eo pid,args | grep run_quick | grep -v grep | head -3",
         # 最近 12 个权重的 mtime(epoch) — 跨进程重启仍连续，用来算每代耗时。
         # 🚨 必须按 mtime 数值排序后取尾（`ls | tail` 是字典序，会取到 it92..it99 这类老代）
         "echo '===CKTS==='; ls -l --time-style=+%s '" + SSH_CHECKPOINT_DIR + "'/weights_it*.pt "
@@ -3616,27 +3642,51 @@ def fetch_training_data():
         "echo '---SHARDS'; ls -l --time-style=+%s '" + GATE_LOG_DIR + "/*_shard*.jsonl' 2>/dev/null "
         "| sort -k6 -n | tail -5",
     ]
-    # ★ 2026-11-16: 工兵日志不再塞进上面那条大命令 —— 19 个工兵 × tail -600 约 150KB，
-    #   在 ~20KB/s 的链路上会把 expect 的 25s 超时打满 → 输出被截断在后半段，
-    #   后半批工兵在页面上显示成「—」。更糟的是【部分成功】也能通过 got_valid 检查
-    #   （主日志段完整就算有效），于是半成品被当成缓存，页面数字会比真实值少一半。
-    #   改为：主命令只拉文件级信息，工兵日志分 2 批独立 ssh（每批 10 个）。
-    # ★ 2026-11-22: tail -600 → -200。工兵日志每行带时间戳、解析只要"最近的状态行"，
-    #   600 行 ≈ 60KB/批，2 批就是 120KB，在 ~13KB/s 的链路上光传输就要 10s+，
-    #   叠加主命令后 /api/training 实测 65s → 页面在轮询窗口内一直空白 ✗。
-    #   200 行 ≈ 20KB/批，仍覆盖最近 1~2 代（每局约 8~12 行）。
+    # ★ 2026-11-23（重要）：工兵日志改为**并入本条主连接**，一次轮询只开 1 条 ssh。
+    #   原因：background_poll 每 8s 跑一次，原来每次要开 3 条 ssh（主 + 2 批工兵）
+    #   ≈ 22 条/分钟 → AutoDL 十几次轮询后开始拒连，主连接返回 len=0，
+    #   整页数据退回旧缓存（表现为代次/进度停在很早的状态、时间锚乱跳）✗
+    #   同时 tail -200 × 15 ≈ 60KB，叠加主输出仍在一次 expect 的超时余量内。
+    parts += ["echo '===W" + str(i) + "==='; tail -120 '" + WORKER_LOGS[i] + "' 2>/dev/null"
+              for i in range(WORKER_NUM)]
     raw = ssh_cmd('; '.join(parts))
-    _wraw = []
-    for _b in range(0, WORKER_NUM, 10):
-        _wp = ["echo '===W" + str(i) + "==='; tail -200 '" + WORKER_LOGS[i] + "' 2>/dev/null"
-               for i in range(_b, min(_b + 10, WORKER_NUM))]
-        _wraw.append(ssh_cmd('; '.join(_wp)))
-    raw = raw + '\n' + '\n'.join(_wraw)
+    # ★ 2026-11-23: 单连接。上面那段「工兵日志分 2 批独立 ssh」的注释已作废 ——
+    #   实测每次轮询开 3 条 ssh 会被 AutoDL 限流（返回空 → 页面数字冻结），
+    #   工兵 tail 已并入 parts，这里只开 1 条连接。
+    # ★ 2026-11-23: 主连接偶发返回空/被截断（AutoDL 限流）。判据 = 没有 ===LOG=== 段头
+    #   或长度过短 ⇒ 隔 3s 重试一次；仍不行才走后面的「保留上次缓存」逻辑。
+    if ('===LOG===' not in (raw or '')) or len(raw or '') < 5000:
+        print('[train] 主连接输出异常(len=%d)，3s 后重试一次' % len(raw or ''))
+        time.sleep(3)
+        _raw2 = ssh_cmd('; '.join(parts))
+        if _raw2 and len(_raw2) > len(raw or ''):
+            raw = _raw2
+
+    # 🚨 2026-11-23 修（关键）：expect 会把 `spawn ssh ... "整条命令"` 这一行回显进输出，
+    #   而这条命令里**含全部 ===TAG===**（===LOG=== / ===META=== / ===EXP=== …）。
+    #   切段是按行 re.search 第一个 tag ⇒ 这一行会被当成最后一个 tag 的段内容，
+    #   更糟的是它**可能出现在输出末尾**（PTY 缓冲），于是把 segs['LOG'] 清空后只留一行
+    #   命令文本 → cur_lines 只有 1 行 → 「等待工兵 X/Y」完全读不到，
+    #   进度退回配额公式 151 分母、且所有基于主日志的解析全废 ✗
+    #   ⇒ 切段前先把 expect 的回显行/密码提示行丢掉。
+    _raw_lines = []
+    for _l in raw.split('\n'):
+        _s = _l.lstrip()
+        if _s.startswith('spawn ') or _s.startswith('password:') or "s password:" in _s:
+            continue
+        _raw_lines.append(_l)
+    raw = '\n'.join(_raw_lines)
 
     # 按 ===TAG=== 切段：re.search 容忍粘连行，标记前后残留（如 } 或 {）分别归还给前/后段
     segs = {}
     cur = None
     for line in raw.split('\n'):
+        # 🚨 2026-11-23: `pgrep -af Gomoku-v0_pt_v` 会把【本条命令自己】的 bash -c 行也打出来，
+        #   而那一行的命令行里含**全部** ===TAG===。实测它在 LOG 段之后（@4358）出现，
+        #   被当成新的段标记 → segs['LOG'] 被重置成 0 行 → 「等待工兵 X/Y」读不到 →
+        #   进度退回配额公式（分母 151）✗。真实数据行绝不会含 2 个 tag ⇒ 按数量过滤。
+        if len(re.findall(r'===\w+===', line)) > 1:
+            continue
         m = re.search(r'===(\w+)===', line)
         if m:
             prefix = line[:m.start()].strip()
@@ -3856,22 +3906,14 @@ def fetch_training_data():
     data['current_game'] = cur_game
     data['current_denom'] = cur_denom
 
-    # ── 第二次连接：服务器当前时间 + 本代产局起点 + 攒批推理服务存活 ──
-    # 注意：grep 模式里避免 [ ] 方括号（expect Tcl 命令替换陷阱）
+    # ── 本代时间锚 / 服务器时间 / 实际在跑的槽 ──
+    # 🚨 2026-11-23: 这一段原来是**第二次 ssh 连接**，实测它会偶发返回空
+    #   （AutoDL 短时间连开多条 ssh 被限流）→ 后面的 _slot_running 未定义 →
+    #   UnboundLocalError 把整段代次时间/ETA 打掉，页面表现为「本代进度有、时间/ETA 全空」✗
+    #   ⇒ 已并入上面第一次连接（parts 里），这里直接用同一份 raw，不再单开连接。
+    #   注意：grep 模式里避免 [ ] 方括号（expect Tcl 命令替换陷阱）
     try:
-        raw_t = ssh_cmd("date '+%Y-%m-%d %H:%M:%S'; date '+%s'; "
-                        "grep -a '个工兵(v' '" + TRAINING_LOG + "' | tail -1; "
-                        "echo '---START2'; grep -a '训练启动' '" + TRAINING_LOG + "' | tail -1; "
-                        "echo '---INFAGE'; stat -c %Y '" + INFER_LOG + "' 2>/dev/null; "
-                        # ★ 本代真实产局起点（2026-09-26 用户报"时间统计不太对"）：
-                        #   metadata.json mtime = 主进程写"本代 iteration"的时刻 ≈ 本代开产时刻
-                        #   本代各局文件 mtime  = 逐局落盘时刻（首局比开产晚一局耗时）
-                        #   旧锚点「工兵已重启/进程启动」在主进程中途重启时会漂到进程启动 ✗
-                        "echo '---GENSTAT'; stat -c '%Y|%n' " + SSH_CHECKPOINT_DIR + "/worker_data/iter*.pkl 2>/dev/null | tail -140; "
-                        "echo '---METASTAT'; stat -c %Y " + SSH_CHECKPOINT_DIR + "/metadata.json 2>/dev/null; "
-                        # ★ 服务器【实际在跑】哪个槽 (2026-09-27): 配置(active_slot.json) 与实跑不一致
-                        #   时前端挂 ⚠ —— 防"整轮用错网络/看错槽"这类地雷 ✗
-                        "echo '---SLOTRUN'; pgrep -af 'Gomoku-v0_pt_v' | head -2")
+        raw_t = raw
         ts_now = ts_start = ts_restart = ts_prog = None
         now_epoch = inf_mtime = meta_ts = None
         _slot_running = None
@@ -3905,9 +3947,26 @@ def fetch_training_data():
                     ts_restart = mts.group(1)    # 「N个工兵(v36)已重启」= 旧的产局起点锚
                 continue
             if _after == 'SLOTRUN':
+                # 自匹配过滤：pgrep 会把【本条命令自己】的 bash -c 行也打出来，
+                # 而那一行里含全部 ===TAG=== → 切段时把 LOG 段清空 ✗
+                # 只丢「命令自身回显」：含 tag（pgrep 自匹配那条）或 pgrep 字样。
+                # ⚠️ 不能丢含 'bash -c' 的行 —— 训练主进程正是通过
+                #   `SCREEN -dmS gomoku_v24b bash -c ... run_quick.py` 起的，
+                #   丢了它 slot_running 就永远 None（2026-11-23 踩过）。
+                if '===' in l or 'pgrep' in l:
+                    continue
                 msr = re.search(r'Gomoku-v0_pt_(v\d+)\.py', l)
                 if msr:
                     _slot_running = msr.group(1)
+                elif 'run_quick' in l:
+                    # 主进程在跑但命令行里没有版本号 ⇒ 用本 web 配置的槽（不算 mismatch）
+                    _slot_running = TRAIN_VERSION
+        # 🚨 2026-11-23: ts_now 原取「raw 里第一条带时间戳的行」= LOG 段**最旧**一行
+        #   ⇒ elapsed = 旧行时刻 − 本代起点 ≈ 负数 → max(0,..) = 0.0、rate/ETA 全空 ✗
+        #   服务器在命令末尾打了 `date +%s`（now_epoch），以它为准才是「现在」。
+        if now_epoch:
+            from datetime import datetime as _dt_now
+            ts_now = _dt_now.fromtimestamp(now_epoch).strftime('%Y-%m-%d %H:%M:%S')
         data['slot_running'] = _slot_running
         data['slot_config'] = TRAIN_VERSION
         data['slot_mismatch'] = bool(_slot_running and _slot_running != TRAIN_VERSION)
@@ -4107,10 +4166,21 @@ def fetch_training_data():
         if seen:
             w['iter'] = max(seen)
             st = seen[w['iter']]
-            w['game'] = st['game']
+            # 🚨 2026-11-23: 工兵的 `局N` 是**尝试序号**，不是完成局数！
+            #   动态模式(_n_max=GOMOKU_MAX_GAMES)下 gid 会超过 GAMES_PER_ITER，
+            #   而且 BAL3 不达标会重开同一 gid —— 实测代33 各工兵显示 局11~19/10，
+            #   求和 233，而真实写入只有 77 局（黑42+白35）✗
+            #   ⇒ 完成局数 = 有「: 黑胜/白胜」结果行的局数；`局N` 另存 attempts 供核对。
+            w['attempts'] = st['game']
+            _written = st['black'] + st['white']
+            # ★ 2026-11-23 二次修: 不要再退回 st['game'] —— 那会把「第 3 次尝试」当成
+            #   「已完成 3 局」，15 个工兵一求和就虚高（实测 20 vs 主日志 9）✗
+            #   完成局数 = 有结果行的局数；尝试序号只在括号里提示。
+            w['game'] = _written
             w['denom'] = st['denom'] or 10
-            w['black'], w['white'] = st['black'], st['white']
             w['status'] = f"代{w['iter']} 局{w['game']}/{w['denom']}"
+            if w['attempts'] > w['game']:
+                w['status'] += f" (尝试{w['attempts']})"
             # ★ 当前代的黑白计数: 工兵日志的代号 = metadata.iteration 或 (metadata.iteration-1) 都算本轮
             if w['iter'] in (cur_it, prod_it):
                 bw_cur['black'] += st['black']
@@ -4162,6 +4232,17 @@ def fetch_training_data():
         _prev = _bw_persist.get(str(_it)) or {}
         if (_b + _w2) >= (int(_prev.get('black', 0)) + int(_prev.get('white', 0))):
             _bw_persist[str(_it)] = {'black': _b, 'white': _w2}
+    # 🚨 2026-11-23: 剪掉"本次 run 不可能存在"的代次。
+    #   这份持久化按代号做 key，而 v24d 是从 it0 重训的 —— 上一轮 v24c 已经跑到 233 代，
+    #   重启前的日志尾部把「工兵N 代231..234 局x/10」也写进了 store，
+    #   于是白胜率趋势图上会出现 231~234 这些**假代次**（超过当前代），
+    #   而且它们局数 >=90 会通过"在产代"过滤，直接混进趋势 ✗
+    if cur_it:
+        _bad = [k for k in list(_bw_persist) if str(k).isdigit() and int(k) > cur_it + 1]
+        for k in _bad:
+            _bw_persist.pop(k, None)
+        if _bad:
+            print(f'[bw-store] 剪掉超前的 {len(_bad)} 个代次(>代{cur_it}): {sorted(_bad)[:8]}')
     try:
         json.dump(_bw_persist, open(_BW_STORE, 'w'))
         bw_gen = {int(k): {'games': {}} for k in _bw_persist}
@@ -4190,22 +4271,45 @@ def fetch_training_data():
     # ★ 2026-11-15: 主进程也产局的版本（v24/v24b 家族）本代总局数 =
     #     工兵数 × 每工兵局数 + 主进程局数，而不是主日志里那个"每工兵 10 局"的分母。
     #   旧版(v36~v42) main_episodes_per_iter=0 → 公式退化成 工兵数×局数，与原口径一致。
+    # ★ 2026-11-23 修：本代进度的**权威来源 = 主日志的「代N 局X/Y」**。
+    #   旧公式 `worker_count × worker_games_per_worker + 主进程局数` 实测算出 15×10+1=151，
+    #   而真实目标是 TOTAL=100（v24d 是动态模式：工兵各领 10 局配额，但主进程凑够 100 局就收）
+    #   → 分母虚高 51%。更糟的是分子用 `_wg + _main_done` **重复计数**（工兵局数本来就被
+    #   主进程汇总进那个 X 里了），两个错一起把 68/100 显示成 151/151 ✗
+    #   现在：优先按 cur_it 精确匹配主日志 → 拿不到再退回最新一条进度行 → 都没有才用配额公式。
     if cur_it is not None:
+        _lg_game = _lg_denom = None
+        # ① 首选「等待工兵: X/Y局已到」—— 这是主进程汇总的**本代真实进度**（v24 家族唯一权威）
+        for line in reversed(cur_lines):
+            m = re.search(r'等待工兵:\s*(\d+)/(\d+)局已到', line)
+            if m:
+                _lg_game, _lg_denom = int(m.group(1)), int(m.group(2))
+                break
+        # ② 备选「代N 局X/Y」—— ⚠️ 注意主进程每代还会打一条自己的对局行
+        #   `代33 局1/1: 黑胜`（Y=1），那不是进度；要求 Y 不小于工兵数才算进度行。
+        if _lg_game is None:
+            for line in reversed(cur_lines):
+                m = re.search(r'代(\d+)\s+局(\d+)/(\d+)', line)
+                if m and int(m.group(3)) >= max(2, data.get('worker_count') or 0):
+                    _lg_game, _lg_denom = int(m.group(2)), int(m.group(3))
+                    break
         _wg = sum(w.get('game') or 0 for w in workers
                   if w.get('iter') == prod_it) or sum(w.get('game') or 0 for w in workers)
-        _total_target = (data['worker_count'] * data['worker_games_per_worker']
-                         + (data.get('main_episodes_per_iter') or 0))
-        _main_done = 0
-        for line in reversed(cur_lines):
-            m = re.search(r'代%d\s+局(\d+)/(\d+)' % cur_it, line)
-            if m:
-                _main_done = int(m.group(1))
-                break
-        if _total_target > 0:
-            data['current_denom'] = _total_target
-            data['denom_includes_main'] = True   # 前端不要再 + 主进程局数
-        if data.get('main_episodes_per_iter'):
-            data['current_game'] = min(_wg + _main_done, _total_target)
+        _main_done = _lg_game or 0
+        if _lg_game is not None and _lg_denom:
+            data['current_denom'] = _lg_denom
+            data['current_game'] = min(_lg_game, _lg_denom)
+            data['denom_includes_main'] = True
+            data['progress_source'] = '主日志 代N 局X/Y'
+            data['worker_games_sum'] = _wg          # 仅供核对，不参与进度
+        else:
+            _total_target = (data['worker_count'] * data['worker_games_per_worker']
+                             + (data.get('main_episodes_per_iter') or 0))
+            if _total_target > 0:
+                data['current_denom'] = _total_target
+                data['denom_includes_main'] = True
+                data['current_game'] = min(_wg + _main_done, _total_target)
+                data['progress_source'] = '配额公式(兜底)'
         data['main_games_done'] = _main_done
 
     # ── 攒批推理服务统计（独立进程独占 GPU；统计行每 30s 一条） ──
@@ -4962,14 +5066,17 @@ def fetch_training_data():
     data['checkpoints'] = sorted(cks)
 
     # 经验存档（v2 worker_data 文件 iter{N}_{wid}_game_{M}.pkl）
+    # ★ 2026-11-23: EXP 现在是「计数 代次」两列（服务器端 uniq -c 聚合），不再逐文件列路径
     exps = []
     for line in segs.get('EXP', []):
-        m = re.search(r'iter(\d+)_', line)
+        m = re.search(r'^\s*(\d+)\s+(\d+)\s*$', line)
         if m:
-            it = int(m.group(1))
-            if it not in exps:
-                exps.append(it)
-    data['experiences'] = sorted(exps)
+            exps.append(int(m.group(2)))
+            continue
+        m = re.search(r'iter(\d+)_', line)      # 兼容旧格式
+        if m:
+            exps.append(int(m.group(1)))
+    data['experiences'] = sorted(set(exps))
 
     # P1 2026-09-10: SSH 通道慢/限流时 ssh_cmd 返回空 → 旧逻辑无条件 clear 会让驾驶舱整页空白且无日志
     # 现在: 仅在拿到有效数据时替换缓存; 失败则保留上次成功数据 + 标记 ssh_ok=False 供前端提示
@@ -5010,7 +5117,10 @@ def background_poll():
             fetch_training_data()
         except Exception as e:
             print(f'[train-pool] {e}')
-        time.sleep(8)
+        # ★ 2026-11-23: 8s → 30s。每次轮询要开 1 条 ssh（含 ~60KB 工兵日志），
+        #   8s 间隔会被 AutoDL 判成频繁连接而限流（返回空 → 页面数字冻结）✗
+        #   页面本身有「刷新」按钮，30s 的自动刷新足够。
+        time.sleep(30)
 
 
 # ── 权重自动同步（2026-08-02 新增：本地 web 权重趋势需要最新服务器权重） ──
