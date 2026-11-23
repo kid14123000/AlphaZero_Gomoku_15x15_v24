@@ -80,7 +80,7 @@ SLOT_META = {
              'weight_suffix': 'v24',
              'main_log': 'train_v24b.log',
              'worker_log_fmt': 'worker_v24_{i}.log',
-             'note': 'v24d = v24c + BAL3 第N手强制均衡(TOPK20/VTH0.35/STEP3); 纯自对弈无教练; '
+             'note': 'v24d = v24c + BAL3 强制均衡(TOPK20/VTH0.35/STEP=2 ⇒ 全局第3手); 纯自对弈无教练; '
                      '从 it0 重训(旧 v24c run 已归档 /root/autodl-tmp/archive/v24c_run1_final_1122)'},
 }
 

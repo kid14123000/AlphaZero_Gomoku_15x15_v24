@@ -3495,7 +3495,7 @@ VERSION_COACH = {'v38': 'A2 = v39 it39 (第二轮教练: 黑)', 'v39': "A2' = v3
                  'v40': '无教练 (纯自对弈单通道线)', 'v41': '无教练 (v40+梯度检查点, 单通道)',
                  'v42': '教练法+自动换边 (学生达标即换边, 颜色动态)',
                  'v24b': '无教练 (纯自对弈; 黑方空盘首手走 |value| 最小的均衡手)',
-                 'v24d': '无教练 (纯自对弈; BAL3 第N手强制均衡: TOPK20/VTH0.35/STEP3)'}
+                 'v24d': '无教练 (纯自对弈; BAL3 强制均衡: TOPK20/VTH0.35/全局第3手=黑第2手)'}
 if ACTIVE_SLOT.get('coach_note'):
     VERSION_COACH[TRAIN_VERSION] = ACTIVE_SLOT['coach_note']
 COACH_GOAL_RATE = ACTIVE_SLOT['goal']
@@ -4147,6 +4147,15 @@ def fetch_training_data():
     _seen_wi = [int(k[1:]) for k in segs if k.startswith('W') and k[1:].isdigit()]
     _n_cells = max([data['worker_count']] + ([max(_seen_wi) + 1] if _seen_wi else []))
     data['worker_cells'] = _n_cells
+    # 在产的工兵代 = 所有工兵段里出现过的最大代号（工兵一换代就整体前进）
+    _all_wit = []
+    for _k in [k for k in segs if k.startswith('W') and k[1:].isdigit()]:
+        for _l in segs.get(_k, []):
+            _m2 = re.search(r'工兵\d+ 代(\d+) 局', _l)
+            if _m2:
+                _all_wit.append(int(_m2.group(1)))
+    _active_wit = max(_all_wit) if _all_wit else cur_it
+    data['worker_active_iter'] = _active_wit
     for i in range(_n_cells):
         w = {'id': i, 'status': '—', 'game': 0, 'iter': None, 'denom': None,
              'quota': quota, 'black': 0, 'white': 0}
@@ -4181,8 +4190,11 @@ def fetch_training_data():
             w['status'] = f"代{w['iter']} 局{w['game']}/{w['denom']}"
             if w['attempts'] > w['game']:
                 w['status'] += f" (尝试{w['attempts']})"
-            # ★ 当前代的黑白计数: 工兵日志的代号 = metadata.iteration 或 (metadata.iteration-1) 都算本轮
-            if w['iter'] in (cur_it, prod_it):
+            # ★ 2026-11-23 修: 只统计【当前在产的那一代】。
+            #   原来 cur_it 和 prod_it(=cur_it-1) 都算 ⇒ 工兵刚切代时，
+            #   上一代的尾巴局会被算进本代（实测页头「在产代共 28 局」而工兵格合计只有 24）✗
+            #   口径: 取所有工兵里最大的那个代号 = 正在产的那一代(_active_wit，见下)。
+            if w['iter'] is not None and w['iter'] == _active_wit:
                 bw_cur['black'] += st['black']
                 bw_cur['white'] += st['white']
             elif w['iter'] is not None and prod_it is not None and w['iter'] < prod_it:
@@ -4253,6 +4265,7 @@ def fetch_training_data():
 
     if bw_gen:
         _gits, _gb, _gw, _gt, _gwr = [], [], [], [], []
+        _partial = []          # 局数不足本代目标一半的代（胜率置 None，避免假谷底）
         for _it in sorted(bw_gen):
             _gk = bw_gen[_it]['games']
             if 'black' in _gk:                       # 来自本地持久化
@@ -4262,9 +4275,20 @@ def fetch_training_data():
                 _w2 = sum(1 for v in _gk.values() if v == '白')
             _n = _b + _w2
             _gits.append(_it); _gb.append(_b); _gw.append(_w2); _gt.append(_n)
-            _gwr.append(round(100.0 * _w2 / _n, 1) if _n else None)
+            # ★ 2026-11-23: 不完整代不给胜率。工兵日志窗口/未同步的旧代里会出现
+            #   「代4 只见到 17 局」「代23 只见到 3 局」这种半截数据（真值都是 100 局），
+            #   直接算胜率会在趋势曲线上画出假谷底 ✗（实测代23 = 白 0/3 = 0%）
+            #   判据：本代局数 < 目标的一半 ⇒ 视为不完整，white_rate 置 None（图上留空档）。
+            _tgt = data.get('current_denom') or 100
+            if _n and _n >= 0.5 * float(_tgt):
+                _gwr.append(round(100.0 * _w2 / _n, 1))
+            else:
+                _gwr.append(None)
+                _partial.append(_it)
         data['bw_per_gen'] = {'iterations': _gits, 'black': _gb, 'white': _gw,
-                              'total': _gt, 'white_rate': _gwr}
+                              'total': _gt, 'white_rate': _gwr, 'partial': _partial}
+        if _partial:
+            print('[bw] 剔除不完整代(胜率留空): %s' % _partial[:12])
         # 白胜率趋势（跨代）—— 页面「白胜率」曲线直接吃这个
         data['white_rate_trend'] = {'iterations': _gits, 'rate': _gwr, 'total': _gt}
 
