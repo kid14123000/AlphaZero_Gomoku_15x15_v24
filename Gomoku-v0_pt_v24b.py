@@ -137,7 +137,7 @@ OPEN_MAX = int(os.environ.get('GOMOKU_OPEN_MAX', '15'))
 # 做法：走到第 BAL3_STEP 手时，枚举所有合法手，选「落子后 |V| 最小」的一手；
 #       若最优手仍 > BAL3_VTH（严格均衡），直接放弃本局（宁可不要这局）
 BAL3 = int(os.environ.get('GOMOKU_BAL3', '0'))
-BAL3_STEP = int(os.environ.get('GOMOKU_BAL3_STEP', '3'))
+BAL3_STEP = int(os.environ.get('GOMOKU_BAL3_STEP', '2'))  # step 0 起：2 = 要放第3子（下完3子后评估均衡）
 BAL3_VTH = float(os.environ.get('GOMOKU_BAL3_VTH', '0.35'))
 BAL3_TRIES = int(os.environ.get('GOMOKU_BAL3_TRIES', '3'))
 BAL3_TOPK = int(os.environ.get('GOMOKU_BAL3_TOPK', '20'))  # 只在 policy 前 K 手里挑均衡着
@@ -799,10 +799,20 @@ def self_play(env, agent, return_trajectory=False, verbose=False,
             # 白棋斜防守 π~30% 被 temp=1 采样压制(落地率仅30%), 信号被稀释;
             # 突变 1e-3 又让中盘过早贪心。指数衰减: 开局保留探索, 中盘渐锐。
             # step: 4→1.00  8→0.61  12→0.37  16→0.22  20→0.14  25→0.07  30→0.05
-            if step < 4:
-                temp = 1.0
+            # 2026-11-25 用户拍板: 0.5 -> 0.3 -> 0.2 -> 快速衰减到 0.01
+            # 理由: 开局 temp=1.0 时实落招平均排第 17~25 名(概率 13~18%)，等于随机；
+            #       短路 44~52%、边角 23% 与此同源。
+            if step == 0:
+                temp = 0.5
+            elif step == 1:
+                temp = 0.3
+            elif step == 2:
+                temp = 0.2
             else:
-                temp = max(0.05, math.exp(-(step - 4) / 8.0))
+                # 2026-11-25 二改: 平台 0.01 -> 0.15 (对齐 v36 的 0.15 平台)
+                # 理由: 0.01 时黑方威胁 3.5->10.0/百手(+186%) 而白方只 +63% => 白胜 43%->27%;
+                #       v36 注释: 留 0.15 弹性 = 保留"攻方偶尔一手非最优"的白方翻盘窗口
+                temp = max(0.15, 0.2 * math.exp(-(step - 2) / 1.7))
 
         # ── v2: 开局中心约束（前3手） ──
         fc = force_center and step < 3

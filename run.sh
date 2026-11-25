@@ -35,7 +35,7 @@ export GAMES_PER_WORKER=10                              # 仅用于日志显示
 # ── 第3手强制均衡（v24d 核心）──
 export GOMOKU_BAL3=1
 export GOMOKU_BAL3_STEP=2        # ★ 2 = 第 3 手（step 0 基），别写成 3
-export GOMOKU_BAL3_TOPK=20       # 只在 policy 前 20 手里挑
+export GOMOKU_BAL3_TOPK=50       # 只在 policy 前 50 手里挑（2026-11-24 由 20 调大：top20 通过率已跌到 2.5%）
 export GOMOKU_BAL3_VTH=0.35      # 下完3子 |V|≤0.35 才算均衡
 export GOMOKU_BAL3_TRIES=3       # 不达标最多重开 3 次
 
