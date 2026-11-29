@@ -5281,10 +5281,11 @@ def background_poll():
             fetch_training_data()
         except Exception as e:
             print(f'[train-pool] {e}')
-        # ★ 2026-11-23: 8s → 30s。每次轮询要开 1 条 ssh（含 ~60KB 工兵日志），
+        # ★ 2026-11-23: 8s → 30s。走 SSH 时每次轮询要开 1 条连接（含 ~60KB 工兵日志），
         #   8s 间隔会被 AutoDL 判成频繁连接而限流（返回空 → 页面数字冻结）✗
-        #   页面本身有「刷新」按钮，30s 的自动刷新足够。
-        time.sleep(30)
+        # ★ 2026-11-29: 本地模式（训练在本机）没有限流问题，一次采集只要 0.17s
+        #   ⇒ 3s 轮询（用户要求）。SSH 模式仍是 30s。
+        time.sleep(3 if LOCAL_MODE else 30)
 
 
 # ── 权重自动同步（2026-08-02 新增：本地 web 权重趋势需要最新服务器权重） ──
@@ -5607,8 +5608,21 @@ if __name__ == '__main__':
     print('📊 训练监控:        http://127.0.0.1:8765/dashboard')
     print('🧠 网络前向:        http://127.0.0.1:8765/network')
     try:
-        # 手动刷新模式: 启动时不自动拉训练数据, 也不启动 background_poll (8秒SSH轮询 → 限流)
-        pass
+        # ★ 2026-11-29: background_poll 原来只是定义、从未启动（这里原本是 pass）
+        #   ⇒ 页面数字只能靠点「手动刷新」，这正是之前「怎么不自动更新」的根因。
+        #   现在：本地模式启动后台轮询（3s/次，一次 0.22s，随便刷）；
+        #         SSH 模式仍不启动（每次要开一条 ssh，频率高会被 AutoDL 限流）。
+        if LOCAL_MODE:
+            import threading as _th
+            _th.Thread(target=background_poll, daemon=True, name='train-poll').start()
+            print('[train] 本地模式：后台轮询已启动（3s/次，数据源 %s）' % LOCAL_ROOT)
+            try:
+                fetch_training_data()      # 先预热一次，首屏不用等
+                print('[train] 首屏预热完成 %s' % TRAIN_CACHE.get('time'))
+            except Exception as _e:
+                print('[train] 预热失败 %s' % _e)
+        else:
+            print('[train] SSH 模式：不启动后台轮询（防限流），请用页面「手动刷新」')
     except Exception as e:
         print(f'[init] 训练监控不可用: {e}')
     # 权重自动同步 (20分钟一次, 启动时立即同步一次) — 保留, 低频无碍
