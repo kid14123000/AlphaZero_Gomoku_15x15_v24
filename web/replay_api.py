@@ -25,7 +25,7 @@ except Exception:
     _active_cfg = None
     _SLOT_META = {}
     DEFAULT_VERSION = 'v39'
-KNOWN_VERSIONS = ['v24d', 'v24b', 'v24', 'v42', 'v41', 'v40', 'v39', 'v39r6', 'v39r3', 'v39r1',
+KNOWN_VERSIONS = ['v24c_arc', 'v24d', 'v24b', 'v24', 'v42', 'v41', 'v40', 'v39', 'v39r6', 'v39r3', 'v39r1',
                   'v38', 'v38r4', 'v38r2', 'v38r1', 'v37', 'v36', 'v29', 'v26']
 
 
@@ -50,6 +50,9 @@ def _ver_paths(version):
         meta = (_SLOT_META or {}).get(version) or {}
         if meta.get('ckpt_basename') and meta['ckpt_basename'] not in candidates:
             candidates.append(meta['ckpt_basename'])
+    # ★ 2026-11-29: 归档版本（v24c 上一轮血统）目录名不是从槽号派生的
+    if version == 'v24c_arc':
+        candidates.append('gomoku_checkpoints_v24_v24c_run1')
     candidates.append(f'gomoku_checkpoints_{version}')
     # ★ 2026-11-29: 训练搬回本机 M4 后，数据目录不在 web 项目里，而在
     #   ACTIVE_SLOT['local_root']（如 /Users/kid/v24d_m4）。先查该根目录，
