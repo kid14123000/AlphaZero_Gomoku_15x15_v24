@@ -287,7 +287,7 @@ function update(d){
     _vl.innerHTML = `<b style="color:${_v!==TV?'#fbbf24':'#e2e8f0'}">${_v}</b>`
       + (_vn?` <span style="color:#38bdf8">· ${_vn}</span>`:'')
       + (d.variant_open_filter?'':'')
-      + (d.local_mode ? ` · 本地直读（训练在 ${d.local_root}）` : ` · 手动刷新 (防SSH限流)`) + ` <span style="color:#475569">(槽 ${TV})</span>`
+      + (d.local_mode ? ` · 本地直读 · 3s 自动刷新（${d.local_root}）` : ` · 手动刷新 (防SSH限流)`) + ` <span style="color:#475569">(槽 ${TV})</span>`
       + (_mm?`<span style="color:#f87171;font-weight:600">${_mm}</span>`:'');
   }
 
@@ -662,10 +662,32 @@ async function load(){
   try{
     const r=await fetch('/api/training');
     const d=await r.json();
-    window._ck = d.checkpoints || [];   // 服务器最新权重代 (对比用)
+    window._ck = d.checkpoints || [];   // 训练端最新权重代 (对比用)
+    window._localMode = !!d.local_mode;
     update(d);
     fillWtSelect();
+    armAutoRefresh();
   }catch(e){console.error(e)}
+}
+
+// ── 自动刷新 (2026-11-29) ────────────────────────────────────────────────
+//   SSH 模式：每次刷新要开一条 ssh（~60KB 工兵日志），频率高会被 AutoDL 限流
+//   → 返回空、页面数字冻结 ✗ ⇒ 只有【本地模式】才开自动轮询（本地一次 0.17s）
+//   3s 一次；标签页切到后台时暂停（visibilitychange），避免白耗 CPU
+let _autoTimer = null;
+const AUTO_MS = 3000;
+function armAutoRefresh(){
+  if (!window._localMode){
+    if (_autoTimer) { clearInterval(_autoTimer); _autoTimer = null; }
+    return;
+  }
+  if (_autoTimer) return;                     // 已经开着
+  _autoTimer = setInterval(() => {
+    if (document.hidden) return;              // 后台标签页不刷
+    if (window._loading) return;              // 上一轮还没回来就跳过，不排队堆积
+    window._loading = true;
+    load().finally(() => { window._loading = false; });
+  }, AUTO_MS);
 }
 // 手动刷新模式 (2026-08-10: 去掉8秒自动轮询, 防SSH限流)
 async function refreshAll() {
