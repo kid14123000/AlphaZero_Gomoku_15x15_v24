@@ -2021,6 +2021,28 @@ def api_network_viz():
                 }
             except Exception as e:
                 print(f'[network-viz vm_stats] {e}')
+            # ★ 2026-11-29: value 头「一手不自洽」检测（用户实例：白棋反杀点）
+            #   根 value = -0.97（当前方要输），但最佳子落下后对方 value = -0.65
+            #   ⇒ 当前方立刻变成 +0.65。一手之差 Δ1.6 说明 value 头不是在预测结果，
+            #     而是在描述「当下形状」，在战术局面会整块判错。
+            #   页面据此直接提示，免得把单次前向的 value 当成胜负结论。
+            try:
+                # 🚨 value_map 存的是【对方视角】：某点 value 越低 = 对方越难受 = 当前方越好
+                #   所以「当前方视角的最佳子价值」= -(value_map 的最小值)，别写成 max
+                _root_v = float(v_val)                               # 当前方视角（根，tanh 后）
+                _kids = [float(x) for x in value_map.flatten() if not np.isnan(x)]
+                if _kids and not np.isnan(_root_v):
+                    _best_child = -min(_kids)                        # 取反 = 当前方视角
+                    _swing = _best_child - _root_v
+                    vm_stats['root_value'] = round(_root_v, 3)
+                    vm_stats['best_child_value'] = round(_best_child, 3)
+                    vm_stats['child_swing'] = round(_swing, 3)
+                    vm_stats['child_mean_opp'] = round(float(np.mean(_kids)), 3)
+                    # 判断「哪个点让这个 swing 成立」
+                    _idx = int(np.nanargmin(value_map))
+                    vm_stats['best_child_rc'] = [int(_idx // 15), int(_idx % 15)]
+            except Exception as e:
+                print(f'[network-viz swing] {e}')
             # policy-value 贴合度 (2026-08-26 用户): policy概率 vs 落子后value取反(当前视角) 应一致
             # 符号一致率: (p>中位) 与 (v_cur>中位) 一致比例; MSE: 归一化后均方误差
             try:
@@ -3697,6 +3719,9 @@ def _iter_json_objects(text):
     return out
 
 
+_BW_PARTIAL_SIG = None      # [bw] 日志去重（见下方用例）
+
+
 def fetch_training_data():
     """采集训练数据（单 SSH 会话多段拉取，避免 AutoDL SSH 频率限制）"""
     data = {}
@@ -4438,8 +4463,16 @@ def fetch_training_data():
                 _partial.append(_it)
         data['bw_per_gen'] = {'iterations': _gits, 'black': _gb, 'white': _gw,
                               'total': _gt, 'white_rate': _gwr, 'partial': _partial}
+        # ★ 2026-11-29: 这条原来每轮都打（本地模式 3s 一轮 → 每小时 1200 行刷屏）
+        #   改成只在「不完整代列表发生变化」时打一次
         if _partial:
-            print('[bw] 剔除不完整代(胜率留空): %s' % _partial[:12])
+            global _BW_PARTIAL_SIG
+            _sig = tuple(_partial)
+            # 🚨 去重标记必须放【模块级】：fetch 每轮都新建 data dict，
+            #    放 data 里等于永远是 None → 3s 一轮刷屏（实测 1 小时 1200 行）✗
+            if _BW_PARTIAL_SIG != _sig:
+                print('[bw] 剔除不完整代(胜率留空): %s' % _partial[:12])
+                _BW_PARTIAL_SIG = _sig
         # 白胜率趋势（跨代）—— 页面「白胜率」曲线直接吃这个
         data['white_rate_trend'] = {'iterations': _gits, 'rate': _gwr, 'total': _gt}
 

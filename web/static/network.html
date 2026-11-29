@@ -669,6 +669,18 @@ async function load() {
   // value
   document.getElementById('valBox').textContent = (r.value >= 0 ? '+' : '') + r.value.toFixed(3);
   document.getElementById('valNote').textContent = playerName + '方视角, >0=' + playerName + '优';
+  // ★ 2026-11-29: value 头「一手不自洽」提示
+  //   根 value 与「最佳子落下后」的 value 差很大 ⇒ 这个 value 不能当胜负结论
+  //   实例（白棋反杀点）：根 -0.97，落 I13 后立刻 +0.65，而 MCTS 300 次里有 293 次选 I13
+  const _vs = (r.vm_stats || {});
+  if (_vs.child_swing != null && Math.abs(_vs.child_swing) >= 0.5) {
+    const _bc = _vs.best_child_rc ? fmtCoord(_vs.best_child_rc[0], _vs.best_child_rc[1]) : '?';
+    document.getElementById('valNote').innerHTML =
+      `${playerName}方视角, >0=${playerName}优` +
+      ` <span style="color:#f87171;font-weight:600">⚠ value 头一手不自洽：` +
+      `根 ${_vs.root_value>=0?'+':''}${_vs.root_value} → 最佳子(${_bc})落下后 ${_vs.best_child_value>=0?'+':''}${_vs.best_child_value}` +
+      `（Δ${_vs.child_swing>=0?'+':''}${_vs.child_swing}）⇒ 别把这个 value 当胜负结论，以 MCTS 的 Q 为准</span>`;
+  }
   // value_map 热力图 (2026-08-26) — 对方视角 value: 最低=让对方难受(最佳), 最高=对方想要(最差)
   if (r.value_map) {
     drawValueMap(document.getElementById('valMapCanvas'), r.value_map, r.stones);
