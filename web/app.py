@@ -148,12 +148,23 @@ def _version_dir(dirname):
       · 只影响"看历史权重", 新一轮重建主目录 (R10+) 后自动回到主目录 ✓
       · 回退是**只读**的 → 不会把新旧轮次数据混写到一个目录 ✗
     """
-    d = os.path.join(PARENT_DIR, dirname)
-    if os.path.isdir(d):
-        return d
+    # ★ 2026-11-29: 训练搬回本机 M4 后，权重目录在 LOCAL_ROOT 下（如
+    #   /Users/kid/v24d_m4/gomoku_checkpoints_v24），不在 web 项目里。
+    #   先查 LOCAL_ROOT，再回落到 web 项目目录（老的同步副本）。
+    _roots = []
+    try:
+        if LOCAL_ROOT and os.path.isdir(LOCAL_ROOT):
+            _roots.append(LOCAL_ROOT)
+    except NameError:
+        pass
+    _roots.append(PARENT_DIR)
+    for _r in _roots:
+        d = os.path.join(_r, dirname)
+        if os.path.isdir(d):
+            return d
     import glob as _glob, re as _re
     cands = []
-    for p in _glob.glob(os.path.join(PARENT_DIR, dirname + '_round*')):
+    for p in _glob.glob(os.path.join(_roots[0], dirname + '_round*')):
         m = _re.search(r'_round(\d+)$', p)
         if m and os.path.isdir(p):
             cands.append((int(m.group(1)), p))
@@ -1129,7 +1140,7 @@ def api_net_trend():
         info = next((v for v in VERSIONS if v[0] == version), None)
         if info is None:
             continue
-        path = os.path.join(PARENT_DIR, info[1], f)
+        path = os.path.join(_version_dir(info[1]), f)   # ★ 本地根目录优先
         if not os.path.exists(path):
             results.append({'file': f, 'version': version, 'error': '文件不存在'})
             continue
@@ -3457,6 +3468,29 @@ TRAIN_VERSION = ACTIVE_SLOT['slot']
 #   v24b 部署在 /root/workspace/run_v24b，而它的 VERSION 常量仍是 "v24"
 #   → 目录名不能从槽号派生，必须由 slot_config 显式给 ckpt_basename，否则一条都拉不到。
 REMOTE_ROOT = os.environ.get('GOMOKU_REMOTE_ROOT') or ACTIVE_SLOT.get('remote_root') or '/root/pk_v8'
+# ══ 本地直读模式 (2026-11-29) ══════════════════════════════════════════════════
+#   训练从 AutoDL 搬回本机 M4 后，日志/权重/pkl 都在本地 ⇒ 不该再走 SSH：
+#     · 一次 SSH 拉取要 7~40s，本地读是毫秒级；也彻底没有 AutoDL 的连接限流问题
+#     · 实现方式刻意最小化：**命令字符串完全不变**，只把「通过 ssh 执行」换成
+#       「本地 bash 执行」，切段/解析逻辑一行都不用改
+#   🚨 但 GNU 与 BSD 的 stat/ls 参数不同：远端是 Linux(GNU)，本机是 macOS(BSD)
+#      `stat -c '%Y|%n'` → BSD 要 `stat -f '%m|%N'`；`ls -l --time-style=+%s` BSD 不支持
+#      ⇒ 下面用 LOCAL_MODE 分支产出等价输出，解析端保持不变。
+LOCAL_ROOT = (os.environ.get('GOMOKU_LOCAL_ROOT') or ACTIVE_SLOT.get('local_root') or '').rstrip('/')
+LOCAL_MODE = bool(LOCAL_ROOT) and os.path.isdir(LOCAL_ROOT)
+if LOCAL_MODE:
+    REMOTE_ROOT = LOCAL_ROOT          # 所有派生的日志/权重/pkl 路径自动变成本地路径
+# 时间戳命令（等价输出：epoch，或 epoch|路径，或 epoch 大小）
+if LOCAL_MODE:
+    ST_EPOCH_PATH = "stat -f '%m|%N'"          # BSD: %m=epoch %N=path
+    ST_EPOCH = "stat -f %m"
+    ST_EPOCH_SIZE = "stat -f '%m %z'"
+    LS_EPOCH = "stat -f '%m %N'"               # 输出两列「epoch 路径」
+else:
+    ST_EPOCH_PATH = "stat -c '%Y|%n'"          # GNU
+    ST_EPOCH = "stat -c %Y"
+    ST_EPOCH_SIZE = "stat -c '%Y %s'"
+    LS_EPOCH = "ls -l --time-style=+%s"        # 7 列，第 6 列=epoch，最后一列=路径
 CKPT_BASENAME = ACTIVE_SLOT.get('ckpt_basename') or f'gomoku_checkpoints_{TRAIN_VERSION}'
 # loss 曲线 / 胜率的对比线版本 = 另一个槽
 COMPARE_VERSION = ACTIVE_SLOT['compare']
@@ -3537,6 +3571,23 @@ def ssh_cmd(cmd, host=None, port=None, user=None, pwd=None):
         return ''
 
 
+def raw_cmd(cmd):
+    """执行采集命令：本地模式直接用 bash，否则走 SSH。
+
+    ★ 2026-11-29: 训练搬到本机后（ACTIVE_SLOT['local_root']），SSH 那套完全是浪费：
+      一次拉取 7~40s、还要防 AutoDL 限流；本地 bash 几十毫秒返回。
+      命令文本与解析逻辑保持完全一致，只是换了个执行通道。
+    """
+    if LOCAL_MODE:
+        try:
+            r = subprocess.run(['/bin/bash', '-c', cmd], capture_output=True, text=True, timeout=120)
+            return r.stdout
+        except Exception as _e:
+            print('[local-cmd] %s' % _e)
+            return ''
+    return ssh_cmd(cmd)
+
+
 def _iter_json_objects(text):
     """从任意文本里切出【完整】的 JSON 对象串 (大括号配对 + 字符串/转义感知)。
 
@@ -3604,11 +3655,11 @@ def fetch_training_data():
         "date '+%Y-%m-%d %H:%M:%S'; date '+%s'; "
         "grep -a '个工兵(v' '" + TRAINING_LOG + "' | tail -1; "
         "echo '---START2'; grep -a '训练启动' '" + TRAINING_LOG + "' | tail -1; "
-        "echo '---INFAGE'; stat -c %Y '" + INFER_LOG + "' 2>/dev/null; "
+        "echo '---INFAGE'; " + ST_EPOCH + " '" + INFER_LOG + "' 2>/dev/null; "
         # 本代真实产局起点：按【版本序】取最新代的文件 mtime（`ls` 是字典序会取到 iter9 ✗）
-        "echo '---GENSTAT'; stat -c '%Y|%n' " + SSH_CHECKPOINT_DIR +
+        "echo '---GENSTAT'; " + ST_EPOCH_PATH + " " + SSH_CHECKPOINT_DIR +
         "/worker_data/iter*.pkl 2>/dev/null | sort -t'|' -k2 -V | tail -40; "
-        "echo '---METASTAT'; stat -c %Y " + SSH_CHECKPOINT_DIR + "/metadata.json 2>/dev/null; "
+        "echo '---METASTAT'; " + ST_EPOCH + " " + SSH_CHECKPOINT_DIR + "/metadata.json 2>/dev/null; "
         # 🚨 这里严禁写方括号 / 引号包裹的 pgrep 模式：
         #   ssh_cmd 是把命令拼进 expect 的 Tcl 脚本体里的，`[G]omoku` 会被 Tcl 当成
         #   命令替换 → "invalid command name G" → expect 秒退，**整条连接返回空** ✗
@@ -3619,8 +3670,8 @@ def fetch_training_data():
         "echo '---SLOTRUN'; ps -eo pid,args | grep run_quick | grep -v grep | head -3",
         # 最近 12 个权重的 mtime(epoch) — 跨进程重启仍连续，用来算每代耗时。
         # 🚨 必须按 mtime 数值排序后取尾（`ls | tail` 是字典序，会取到 it92..it99 这类老代）
-        "echo '===CKTS==='; ls -l --time-style=+%s '" + SSH_CHECKPOINT_DIR + "'/weights_it*.pt "
-        "2>/dev/null | sort -k6 -n | tail -12",
+        "echo '===CKTS==='; " + LS_EPOCH + " '" + SSH_CHECKPOINT_DIR + "'/weights_it*.pt "
+        "2>/dev/null | sort -n | tail -12",
         # 体检 (health_log.json): v38 招牌指标 = 空盘 value (熔断器输入) + 白1距黑1 中位 + 激活率
         #   🚨 2026-09-25 改法: 原来是 grep 三个 ASCII 键 —— 空盘键是中文键, 文件里是 \uXXXX 转义,
         #      grep 不进 (转义序列要写 \\u7a7a\\u76d8 极难维护 ✗)。改为【拉原始 JSON 尾部, 本地解析】,
@@ -3628,7 +3679,7 @@ def fetch_training_data():
         #      tail -c 40000 ≈ 最近 5~6 代 (实测每代约 7KB / 160 行)
         "echo '===HEALTH==='; tail -c 40000 '" + SSH_CHECKPOINT_DIR + "/health_log.json' 2>/dev/null",
         # 教练 + 熔断器: 教练快照 mtime/size、熔断标记文件内容、每代「教练行剔除」样本量
-        "echo '===COACH==='; stat -c '%Y %s' '" + COACH_WEIGHTS + "' 2>/dev/null; "
+        "echo '===COACH==='; " + ST_EPOCH_SIZE + " '" + COACH_WEIGHTS + "' 2>/dev/null; "
         "echo '---FLAG'; cat '" + SPIRAL_FLAG + "' 2>/dev/null; "
         "echo '---FILT'; grep -a '教练行剔除' '" + TRAINING_LOG + "' 2>/dev/null | tail -8; "
         # 本轮从哪代起 (回放池文件编号) —— 用于把体检序列/熔断序列裁到本轮, 免得跨轮误读
@@ -3649,7 +3700,7 @@ def fetch_training_data():
     #   同时 tail -200 × 15 ≈ 60KB，叠加主输出仍在一次 expect 的超时余量内。
     parts += ["echo '===W" + str(i) + "==='; tail -120 '" + WORKER_LOGS[i] + "' 2>/dev/null"
               for i in range(WORKER_NUM)]
-    raw = ssh_cmd('; '.join(parts))
+    raw = raw_cmd('; '.join(parts))
     # ★ 2026-11-23: 单连接。上面那段「工兵日志分 2 批独立 ssh」的注释已作废 ——
     #   实测每次轮询开 3 条 ssh 会被 AutoDL 限流（返回空 → 页面数字冻结），
     #   工兵 tail 已并入 parts，这里只开 1 条连接。
@@ -3658,7 +3709,7 @@ def fetch_training_data():
     if ('===LOG===' not in (raw or '')) or len(raw or '') < 5000:
         print('[train] 主连接输出异常(len=%d)，3s 后重试一次' % len(raw or ''))
         time.sleep(3)
-        _raw2 = ssh_cmd('; '.join(parts))
+        _raw2 = raw_cmd('; '.join(parts))
         if _raw2 and len(_raw2) > len(raw or ''):
             raw = _raw2
 
@@ -3837,10 +3888,13 @@ def fetch_training_data():
         ck_ts = []
         for line in segs.get('CKTS', []):
             parts = line.split()
-            if len(parts) >= 7:
-                m = re.search(r'weights_it(\d+)', parts[-1])
-                if m and parts[5].isdigit():
-                    ck_ts.append((int(parts[5]), int(m.group(1))))
+            # ★ 2026-11-29: 兼容两种输出
+            #   GNU 远端: `ls -l --time-style=+%s` → 7 列, 第 6 列=epoch, 末列=路径
+            #   BSD 本地: `stat -f '%m %N'`        → 2 列, 第 1 列=epoch, 末列=路径
+            _ep = parts[5] if len(parts) >= 7 else (parts[0] if len(parts) >= 2 else '')
+            m = re.search(r'weights_it(\d+)', parts[-1]) if parts else None
+            if m and _ep.isdigit():
+                ck_ts.append((int(_ep), int(m.group(1))))
         durs = []
         if len(ck_ts) >= 2:
             ck_ts.sort()
@@ -4166,12 +4220,17 @@ def fetch_training_data():
                 continue
             it, g = int(m.group(1)), int(m.group(2))
             d = int(m.group(3)) if m.group(3) else 0
-            st = seen.setdefault(it, {'game': 0, 'denom': 0, 'black': 0, 'white': 0})
+            st = seen.setdefault(it, {'game': 0, 'denom': 0, 'black': 0, 'white': 0, 'res': {}})
             st['game'] = max(st['game'], g)
             if d:
                 st['denom'] = d
             if m.group(4):
-                st['black' if m.group(4) == '黑' else 'white'] += 1
+                # 🚨 2026-11-29（本机 M4 实踩）：**同一局号会打印两次结果行**
+                #   工兵先跑完一局打「局N/10: 黑胜 20条」，紧接着又打「局N 已存在，跳过」
+                #   —— 因为 pkl 是上一轮留下的，这一局根本没重新写盘。
+                #   实测代153：结果行 27/27/27/31 = 112，而实际 pkl 只有 24/23/24/27 = 98，
+                #   虚高 14 局 ✗。按「同代同局号只认第一次结果」去重后与 pkl 数**精确相等**。
+                st['res'].setdefault(g, m.group(4))
         if seen:
             w['iter'] = max(seen)
             st = seen[w['iter']]
@@ -4181,7 +4240,10 @@ def fetch_training_data():
             #   求和 233，而真实写入只有 77 局（黑42+白35）✗
             #   ⇒ 完成局数 = 有「: 黑胜/白胜」结果行的局数；`局N` 另存 attempts 供核对。
             w['attempts'] = st['game']
-            _written = st['black'] + st['white']
+            # 完成局数 = 去重后的「局号→结果」条数（= 真实落盘 pkl 数）
+            st['black'] = sum(1 for v in st['res'].values() if v == '黑')
+            st['white'] = sum(1 for v in st['res'].values() if v == '白')
+            _written = len(st['res'])
             # ★ 2026-11-23 二次修: 不要再退回 st['game'] —— 那会把「第 3 次尝试」当成
             #   「已完成 3 局」，15 个工兵一求和就虚高（实测 20 vs 主日志 9）✗
             #   完成局数 = 有结果行的局数；尝试序号只在括号里提示。
@@ -4894,6 +4956,9 @@ def fetch_training_data():
 
     data['train_version'] = TRAIN_VERSION
     data['compare_version'] = COMPARE_VERSION
+    # ★ 2026-11-29: 前端据此把「防SSH限流」改成「本地直读」
+    data['local_mode'] = LOCAL_MODE
+    data['local_root'] = LOCAL_ROOT if LOCAL_MODE else ''
 
     # 🚨 门控代标记 (必须放在 gate 解析之后): 门控赛期间主进程阻塞 → 那一代的"耗时"含门控时间
     #   (实测 v37 门控 at 代10 → 代11 显示 120 min, 其中 82 min 是门控) → 标出来,
@@ -5153,7 +5218,13 @@ SYNC_STATE = {'last': None, 'status': 'idle', 'msg': '', 'pulled': 0}
 
 
 def _server_weight_list():
-    """SSH 列出服务器 v2 权重文件名（weights_itN.pt）"""
+    """列出「训练端」的权重文件名（weights_itN.pt）。本地模式直接读目录。"""
+    if LOCAL_MODE:
+        try:
+            return sorted(f for f in os.listdir(SSH_CHECKPOINT_DIR)
+                          if f.startswith('weights_it') and f.endswith('.pt'))
+        except Exception:
+            return []
     out = ssh_cmd(f"ls {SSH_CHECKPOINT_DIR}/weights_it*.pt 2>/dev/null")
     names = []
     for line in out.split('\n'):
@@ -5167,6 +5238,12 @@ def sync_weights_once():
     """把服务器缺失的最新权重同步到本地 gomoku_checkpoints_v29/（服务器权重已带 _v29 后缀，同名拷贝）。
     v29 训练用服务器独立目录 gomoku_checkpoints_v29（权重自带 _v29 后缀），本地同名。
     返回 (pulled_count, msg)。若已有同步在进行，返回 (None, '同步进行中')"""
+    if LOCAL_MODE:
+        # ★ 2026-11-29: 训练在本机跑，权重/数据本来就在本地目录里，没有「同步」这回事。
+        #   以前这里走 scp，本地模式下会自己拷给自己 —— 直接短路。
+        SYNC_STATE.update({'last': datetime.now().strftime('%H:%M:%S'), 'status': 'done',
+                           'msg': '本地模式：训练数据就在本机，无需同步', 'pulled': 0})
+        return 0, '本地模式：无需同步'
     if not SYNC_LOCK.acquire(blocking=False):
         return None, '同步进行中'
     try:
