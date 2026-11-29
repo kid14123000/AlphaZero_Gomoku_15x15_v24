@@ -74,8 +74,12 @@ SLOT_META = {
     #      且 BALANCED_FIRST=0、OPEN_FILTER=0（v24b/v24c 的机制都关了）。
     #      所以这个槽【只换显示名与工兵数，不换任何路径】；真实变体由主日志启动横幅判定。
     'v24d': {'student_color': -1, 'student_name': '白', 'coach_name': '', 'coach_color': None,
-             'goal': 0.30, 'infer_log': '', 'workers': 15,
+             'goal': 0.30, 'infer_log': '', 'workers': 4,   # 2026-11-29 搬到 M4 后只跑 4 工兵
              'remote_root': '/root/workspace/run_v24b',
+             # ★ 2026-11-29: 训练已搬到本机 M4（/Users/kid/v24d_m4，4 工兵）。
+             #   设了 local_root 后 app.py 走【本地直读】模式，不再 SSH：
+             #   日志/权重/pkl 全在本机，几十毫秒就能读，也没有 AutoDL 限流问题。
+             'local_root': '/Users/kid/v24d_m4',
              'ckpt_basename': 'gomoku_checkpoints_v24',
              'weight_suffix': 'v24',
              'main_log': 'train_v24b.log',
@@ -130,6 +134,10 @@ def active_cfg(override=None):
         # ★ 2026-11-15: 部署布局相关（v24b 起需要）。老槽没有这些 key → 返回 None，
         #   app.py 里各自有 /root/pk_v8 的兜底，行为不变。
         'remote_root': meta.get('remote_root'),
+        # ★ 2026-11-29: 训练在本机跑时为本地数据根（如 /Users/kid/v24d_m4）。
+        #   ⚠️ 这个白名单式返回是坑：SLOT_META 里加了 key 但这里不列，app.py 永远读不到
+        'local_root': (os.environ.get('GOMOKU_LOCAL_ROOT')
+                       or raw.get('local_root') or meta.get('local_root')),
         'ckpt_basename': meta.get('ckpt_basename'),
         'main_log': meta.get('main_log'),
         'weight_suffix': meta.get('weight_suffix'),

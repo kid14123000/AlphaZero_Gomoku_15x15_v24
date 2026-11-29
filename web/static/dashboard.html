@@ -71,7 +71,7 @@ nav a i { margin-right: 5px; }
 <style>
 nav + h1 { margin-top: 16px; }
 </style>
-<h1>⚫ 五子棋训练 <span id="itLabel"></span><small id="verLabel">驾驶舱 · 手动刷新 (防SSH限流)</small></h1>
+<h1>⚫ 五子棋训练 <span id="itLabel"></span><small id="verLabel">驾驶舱</small></h1>
 <button onclick="refreshAll()" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:6px 18px;font-size:13px;cursor:pointer;margin-bottom:12px">🔄 手动刷新</button>
 <!-- ★ 一键切换监控槽 (2026-09-29 用户要): 只改 web 看哪个槽 + 自动重载;
      服务器换轮/血统核验仍走 scripts/round_switch/switch_round.sh ✗ -->
@@ -287,7 +287,7 @@ function update(d){
     _vl.innerHTML = `<b style="color:${_v!==TV?'#fbbf24':'#e2e8f0'}">${_v}</b>`
       + (_vn?` <span style="color:#38bdf8">· ${_vn}</span>`:'')
       + (d.variant_open_filter?'':'')
-      + ` · 手动刷新 (防SSH限流)` + ` <span style="color:#475569">(槽 ${TV})</span>`
+      + (d.local_mode ? ` · 本地直读（训练在 ${d.local_root}）` : ` · 手动刷新 (防SSH限流)`) + ` <span style="color:#475569">(槽 ${TV})</span>`
       + (_mm?`<span style="color:#f87171;font-weight:600">${_mm}</span>`:'');
   }
 

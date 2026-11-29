@@ -66,9 +66,14 @@ def parse_name(fn):
 
 def read_pkl_meta(path):
     """只取 winner 与手数；pkl 是 pandas DataFrame（列 player/board/prob/winner）"""
-    import pickle
-    with open(path, 'rb') as f:
-        df = pickle.load(f)
+    # ★ 2026-11-29: 训练在本机跑（pandas 3.1.1 / numpy 2.5），web 侧是 pandas 2.3.3
+    #   ⇒ 直接 pickle.load 会 NotImplementedError。统一走 web/pkl_compat 兼容层。
+    import sys as _sys
+    _web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'web')
+    if _web not in _sys.path:
+        _sys.path.insert(0, _web)
+    import pkl_compat as _PKL
+    df = _PKL.load_df(path)
     try:
         winner = int(df['winner'].iloc[0])
     except Exception:

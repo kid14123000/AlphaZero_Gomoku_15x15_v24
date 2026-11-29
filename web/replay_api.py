@@ -1,6 +1,7 @@
 """自对弈数据观察 API: replay_pool 经验数据索引/回放/统计/棋型搜索"""
 import os, json, glob, threading
 import numpy as np
+import pkl_compat as _PKL   # ★ 2026-11-29 跨 pandas 版本读取（训练侧 pandas 3）
 import pandas as pd
 from flask import Blueprint, request, jsonify
 
@@ -50,6 +51,25 @@ def _ver_paths(version):
         if meta.get('ckpt_basename') and meta['ckpt_basename'] not in candidates:
             candidates.append(meta['ckpt_basename'])
     candidates.append(f'gomoku_checkpoints_{version}')
+    # ★ 2026-11-29: 训练搬回本机 M4 后，数据目录不在 web 项目里，而在
+    #   ACTIVE_SLOT['local_root']（如 /Users/kid/v24d_m4）。先查该根目录，
+    #   再回落到 web 项目目录（老的同步副本仍可读）。
+    _roots = []
+    try:
+        _lr = (os.environ.get('GOMOKU_LOCAL_ROOT') or '').rstrip('/')
+        if not _lr and _active_cfg:
+            _lr = (_active_cfg() or {}).get('local_root') or ''
+            _lr = _lr.rstrip('/')
+        if _lr and os.path.isdir(_lr):
+            _roots.append(_lr)
+    except Exception:
+        pass
+    _roots.append(PROJ)
+    for name in candidates:
+        for _root in _roots:
+            d = os.path.join(_root, name)
+            if os.path.isdir(d):
+                return os.path.join(d, 'worker_data'), os.path.join(d, 'replay_pool_index.json')
     for name in candidates:
         d = os.path.join(PROJ, name)
         if os.path.isdir(d):
@@ -133,9 +153,9 @@ def load_game_df(file, version=None):
         # 主进程对局存 game_data/ (2026-09-06: 索引已含双目录)
         path2 = os.path.join(os.path.dirname(pool_dir), 'game_data', file)
         if os.path.exists(path2):
-            return pd.read_pickle(path2)
+            return _PKL.load_df(path2)
         return None
-    return pd.read_pickle(path)
+    return _PKL.load_df(path)
 
 
 @replay_bp.route('/api/replay/index')
