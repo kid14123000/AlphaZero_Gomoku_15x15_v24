@@ -3570,6 +3570,19 @@ TRAINING_LOG = (os.environ.get('GOMOKU_TRAIN_LOG')
 # 实际显示数量取 metadata.config.worker_count（留余量）
 WORKER_NUM = int(ACTIVE_SLOT.get('workers') or 22)   # 各槽工兵数 (v40=20)
 _wlfmt = ACTIVE_SLOT.get('worker_log_fmt')
+# ★ 2026-11-29: 工兵数是会变的（用户 4→6 改过），配置值写死会让新工兵在面板上「—」✗
+#   本地模式直接数一下有多少个工兵日志，取实际值与配置值的较大者。
+if LOCAL_MODE:
+    try:
+        import glob as _glob_w
+        _wpat = os.path.join(REMOTE_ROOT,
+                             (_wlfmt or f'worker_{TRAIN_VERSION}_{{i}}.log').replace('{i}', '*'))
+        _wn = len(_glob_w.glob(_wpat))
+        if _wn > WORKER_NUM:
+            print('[worker] 检测到 %d 个工兵日志（配置 %d）→ 按实际扩到 %d' % (_wn, WORKER_NUM, _wn))
+            WORKER_NUM = _wn
+    except Exception as _e:
+        print('[worker] 探测工兵日志失败 %s' % _e)
 WORKER_LOGS = ([f'{REMOTE_ROOT}/' + _wlfmt.format(i=i) for i in range(WORKER_NUM)] if _wlfmt
                else [f'{REMOTE_ROOT}/worker_{TRAIN_VERSION}_{i}.log' for i in range(WORKER_NUM)])
 # 攒批推理服务（独占 GPU 的独立进程，各工兵 MCTS leaf 请求经 Unix socket 汇聚）
@@ -4333,8 +4346,19 @@ def fetch_training_data():
                     w['status'] = '衔接中'; break
                 if '已启用远程攒批推理' in line:
                     w['status'] = '已就绪(远程推理)'; break
+        # ★ 2026-11-29: 上一轮留下的工兵日志（如 w6/w7）会产出一个永远「—」的空格 ✗
+        #   判据：状态为「—」且日志文件 mtime 早于 15 分钟 ⇒ 不是本轮在跑的工兵，不占格子
+        if w['status'] == '—':
+            try:
+                _wl = os.path.join(REMOTE_ROOT,
+                                   (_wlfmt or f'worker_{TRAIN_VERSION}_{{i}}.log').format(i=i))
+                if (not os.path.exists(_wl)) or (time.time() - os.path.getmtime(_wl) > 900):
+                    continue
+            except Exception:
+                continue
         workers.append(w)
     data['workers'] = workers
+    data['worker_cells'] = len(workers)
     data['bw_current'] = {'iter': cur_it, **bw_cur}
     data['workers_stale'] = stale_workers
 
