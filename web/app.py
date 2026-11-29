@@ -137,6 +137,41 @@ def _iter_num(f):
         return 10 ** 9
 
 
+def _version_dirs(dirname):
+    """某版本目录的【全部候选目录】，按优先级排序。
+
+    ★ 2026-11-29: 训练搬回本机后，权重分成两处：
+        · 本地训练目录 /Users/kid/v24d_m4/gomoku_checkpoints_v24  → 只有本轮最新几代 (it148~)
+        · web 项目目录  .../AlphaZero_Gomoku_15x15_v24/gomoku_checkpoints_v24 → 历次从服务器
+          拉回来的全部历史 (it0~it146)
+      只认一个根会导致「权重只剩 4 个」，选单里历史权重全消失 ✗
+      ⇒ 两个根都扫，同名**以本地训练目录为准**（那是当前在跑这一轮的真身）。
+    """
+    roots = []
+    try:
+        if LOCAL_ROOT and os.path.isdir(LOCAL_ROOT):
+            roots.append(LOCAL_ROOT)
+    except NameError:
+        pass
+    roots.append(PARENT_DIR)
+    out = []
+    for r in roots:
+        d = os.path.join(r, dirname)
+        if os.path.isdir(d) and d not in out:
+            out.append(d)
+        import glob as _glob, re as _re
+        cands = []
+        for p in _glob.glob(os.path.join(r, dirname + '_round*')):
+            m = _re.search(r'_round(\d+)$', p)
+            if m and os.path.isdir(p):
+                cands.append((int(m.group(1)), p))
+        if cands:
+            d2 = sorted(cands)[-1][1]      # 归档回退：轮号最大的
+            if d2 not in out:
+                out.append(d2)
+    return out
+
+
 def _version_dir(dirname):
     """版本目录 → 实际存在的目录（支持【归档回退】）。
 
@@ -178,15 +213,24 @@ def scan_weights():
     排序: 版本 + 迭代号数字序 (it9 < it90 < it91), 修复字典序 bug (it100 < it2)"""
     weights = []
     for version, dirname, _, disp in VERSIONS:
-        d = _version_dir(dirname)          # ★ 归档回退 (2026-10-01)
-        if not os.path.isdir(d):
+        _dirs = _version_dirs(dirname)     # ★ 2026-11-29 多根合并
+        if not _dirs:
             continue
-        for f in os.listdir(d):
-            if f.endswith('.pt') and not f.startswith('.'):
+        _done_files = set()
+        for d in _dirs:
+            for f in os.listdir(d):
+                if not (f.endswith('.pt') and not f.startswith('.')):
+                    continue
+                # 同名文件在【本地训练目录】里已列过 → 跳过，保证优先取在跑那一轮
+                if f in _done_files:
+                    continue
+                _done_files.add(f)
                 label = '最新权重' if f == 'weights.pt' else f.replace('.pt', '').replace('weights_it', '代')
                 # 文件名可能已带版本后缀（如 weights_it5_v3.pt），label 去重
                 label = label.replace(f'_{disp}', '')
-                weights.append({'file': f, 'label': f'{label} [{disp}]', 'path': os.path.join(d, f), 'version': version})
+                weights.append({'file': f, 'label': f'{label} [{disp}]',
+                                'path': os.path.join(d, f), 'version': version,
+                                'dir': d})
     # ★ 2026-11-15: 同一目录可能被多个版本条目指向（v24 与 v24b 共用 gomoku_checkpoints_v24）
     #   → 按 path 去重，否则同一个权重在选单里出现两次
     _seen, _uniq = set(), []
@@ -220,15 +264,26 @@ def _resolve_weight(weight_file):
     else:
         fname = weight_file
         version = None
-        # 旧格式：按文件名所在目录猜测版本
+        # 旧格式：按文件名所在目录猜测版本（★ 跨全部根目录找，不能只看第一个）
         for v, dirname, _, _ in VERSIONS:
-            if os.path.exists(os.path.join(_version_dir(dirname), fname)):
+            if any(os.path.exists(os.path.join(_d, fname)) for _d in _version_dirs(dirname)):
                 version = v
                 break
         if version is None:
             version = 'v1'
-    d = _version_dir(next(v[1] for v in VERSIONS if v[0] == version))   # ★ 归档回退 (2026-10-01)
-    wpath = os.path.join(d, fname) if not os.path.isabs(fname) else fname
+    # ★ 2026-11-29: 权重分散在【本地训练目录】和【web 项目目录】两处，
+    #   先按文件名实际存在的位置解析，不要再无脑取第一个根（否则老权重全加载失败）✗
+    _dirs = _version_dirs(next(v[1] for v in VERSIONS if v[0] == version))
+    wpath = fname
+    if not os.path.isabs(fname):
+        wpath = None
+        for _d in _dirs:
+            _cand = os.path.join(_d, fname)
+            if os.path.exists(_cand):
+                wpath = _cand
+                break
+        if wpath is None:
+            wpath = os.path.join(_dirs[0] if _dirs else '', fname)
     return version, wpath
 
 
@@ -1140,7 +1195,10 @@ def api_net_trend():
         info = next((v for v in VERSIONS if v[0] == version), None)
         if info is None:
             continue
-        path = os.path.join(_version_dir(info[1]), f)   # ★ 本地根目录优先
+        # ★ 2026-11-29: 跨根解析（本地训练目录 → web 项目目录），老权重才能被读到
+        path = next((os.path.join(_d, f) for _d in _version_dirs(info[1])
+                     if os.path.exists(os.path.join(_d, f))),
+                    os.path.join(_version_dir(info[1]), f))
         if not os.path.exists(path):
             results.append({'file': f, 'version': version, 'error': '文件不存在'})
             continue
