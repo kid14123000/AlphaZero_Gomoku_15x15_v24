@@ -5136,11 +5136,21 @@ def fetch_training_data():
     # 本地累积备份合并 (防服务器 log 被覆盖/重启丢失 — 2026-08-11 误用 > 覆盖教训)
     # v29 (2026-09-03): c_init 1.25→3.5 单变量(v28全同基线) → 独立编号(it0起)
     # → loss 曲线 = v29 自己的 (备份 v29 目录 + log 合并)
-    LOSS_BACKUP = os.path.join(PARENT_DIR, CKPT_BASENAME, 'loss_history.json')
+    # ★ 2026-11-29: loss 备份要跟着【当前数据根】走，并且把历史积累一起读进来。
+    #   原来只写 PARENT_DIR（web 项目里那份历史副本）⇒ 训练搬到本地后，
+    #   web 还在往旧副本写，当前这轮的真身目录里反而没有备份 ✗
+    #   现在：读 = 本地训练目录 + 项目目录（两边合并），写 = 本地训练目录（存在时）
+    if LOCAL_MODE:
+        LOSS_BACKUPS = [os.path.join(LOCAL_ROOT, CKPT_BASENAME, 'loss_history.json'),
+                        os.path.join(PARENT_DIR, CKPT_BASENAME, 'loss_history.json')]
+    else:
+        LOSS_BACKUPS = [os.path.join(PARENT_DIR, CKPT_BASENAME, 'loss_history.json')]
+    LOSS_BACKUP = LOSS_BACKUPS[0]
     backup = {}
-    if os.path.exists(LOSS_BACKUP):
+    for _bpath in LOSS_BACKUPS:
+      if os.path.exists(_bpath):
         try:
-            b = json.load(open(LOSS_BACKUP))
+            b = json.load(open(_bpath))
             for it, pl, vl, tl in zip(b.get('iterations', []), b.get('policy', []),
                                      b.get('value', []), b.get('total', [])):
                 backup[int(it)] = (float(pl), float(vl), float(tl))
