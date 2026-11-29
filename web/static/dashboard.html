@@ -298,10 +298,18 @@ function update(d){
   // ★ 2026-11-23: 无教练版(v24 系列)没有「学生」这个概念，原来会写成「学生(白)胜率」✗
   const _coachless = !!((d.coach||{}).coachless);
   const _wrLbl = _coachless ? '白胜率' : `学生(${_sn})胜率`;
-  document.getElementById('bwStat').textContent = bwT
-    ? `黑 ${bw.black} : 白 ${bw.white}（在产代 ${d.worker_active_iter ?? d.current_it} 共 ${bwT} 局 · ${_wrLbl} `
-      + `${Math.round(((_sn==='白'?bw.white:bw.black)||0)/bwT*100)}%）`
-    : '—（工兵日志窗口内无对局记录）';
+  // ★ 2026-11-29: 训练重启后「复跑跳过」会让工兵日志窗口内的局数远小于主日志进度
+  //   （pkl 已存在 → 工兵打结果行后立刻跳过，黑白只统计到个位数）
+  //   ⇒ 明显偏少时不要给出一个假的黑白比，直接说明原因
+  const _cg = d.current_game || 0;
+  const _bwTooFew = bwT > 0 && _cg > 0 && bwT * 2 < _cg;
+  document.getElementById('bwStat').textContent = _bwTooFew
+    ? `黑/白统计暂缺：本代主日志已 ${_cg} 局，工兵日志窗口只见到 ${bwT} 局`
+      + `（训练重启后 pkl 已存在 → 复跑跳过，不算新局）`
+    : (bwT
+      ? `黑 ${bw.black} : 白 ${bw.white}（在产代 ${d.worker_active_iter ?? d.current_it} 共 ${bwT} 局 · ${_wrLbl} `
+        + `${Math.round(((_sn==='白'?bw.white:bw.black)||0)/bwT*100)}%）`
+      : '—（工兵日志窗口内无对局记录）');
 
   const unitSub=document.getElementById('unitSub');
   const wc=d.worker_count||ws.length||0;
