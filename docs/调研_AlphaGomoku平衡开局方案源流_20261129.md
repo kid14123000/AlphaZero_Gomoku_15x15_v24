@@ -258,3 +258,156 @@ gh api 'repos/MaciejKozarzewski/AlphaGomoku/commits?path=src/networks&per_page=1
 | `80a1ab5` | 2024-03-07 | 最后一次触碰（搜索重构） |
 | `19f13d1` | 2023-03-13 | 试丰富目标（3 天后回滚） |
 | `c73c280` | 2023-03-16 | 回滚训练目标 |
+
+---
+
+## 8. 补充（2026-11-29 追加）：issues / PR / 743 个提交的整体画像
+
+### 8.1 PR：**0 个**
+
+`GET /pulls?state=all` → 空。单人项目，**没有任何外部代码贡献**，所有讨论都走 issues。
+
+### 8.2 issues：10 条，全部是工程问题，**没有一条是训练/算法讨论**
+
+| # | 状态 | 标题 | 评论 | 性质 |
+|---|---|---|---|---|
+| 2 | open | Compatible with Yixin protocol | 20 | 协议兼容（最长的一条） |
+| 3 | closed | New function（想加 `full_time_analyze` 只分析不落子） | 2 | 功能请求 |
+| 6 | open | **Improve Swap2** | 8 | **开局平衡算法讨论（★ 见 8.3）** |
+| 7 | closed | Illegal device 'gpu' | 3 | 构建 |
+| 8 | open | Another Gomoku-Manager here | 1 | 生态 |
+| 9 | closed | Flood in log in Piskvork GUI | 4 | 协议日志 |
+| 10 | closed | C:/Users/mk/cpp-workspace/minml/ 不存在 | 1 | 构建 |
+| 11 | closed | How to support freestyle 15x15 | 5 | **规则×尺寸支持（见 8.4）** |
+| 12 | open | clBuildProgram couldn't be located | 15 | OpenCL 构建 |
+| 13 | open | no `<minml/core/Device.hpp>` | 5 | 子模块缺失 |
+
+即：**平衡开局那套逻辑，从没在任何 issue 里被讨论过**；唯一相关的是 #6，而 #6 讨论的是
+比赛时的 swap2 平衡（对手侧），不是自对弈数据生成（训练侧）。
+
+### 8.3 ★ 作者自己解释了「为什么用 value 而不是启发式规则」（issue #6，2022-04）
+
+背景：社区成员 `nguyencongminh090` 提议一套「按几何关系造平衡开局」的启发式规则
+（第一步白棋接在已有白子附近、距离黑子 5 格内；第二步黑棋再平衡），还给了三组测试用例。
+
+作者 2022-04-06 的回复（原文引用）：
+
+> "Algorithm currently used in AG is general - can be used to balance arbitrary position
+> using any number of moves."
+
+作者 2022-04-07：
+
+> "Neural network calculates probability of winning for given position. During match the search
+> looks for a move that has highest probability of winning. **During balancing I change the
+> function to look for move that has probability of winning closest to 0.5. And that's it.**
+> This is why I think my algorithm is better as it is **provably correct** and not based on a
+> heuristic approach."
+
+**这就是我们要找的「为什么」——作者本人的原话**：
+① 通用（任意手数、任意局面）；② 可证明正确（在「NN 是可靠评估器」这个前提下）；
+③ 拒绝针对开局形状写启发式。
+
+### 8.4 平衡搜索的真实实现：不是 `|V−0.5|`，而是 `1 − |W − L|`，且排除已证胜负
+
+作者说「换成找胜率最接近 0.5 的着法」，实现细节在 `src/search/monte_carlo/EdgeSelector.cpp:537`
+的 `MaxBalance` 算子（`BalancedSelector` 在 `< balance_depth` 的层用它在 `find_best_edge` 里选边）：
+
+```cpp
+struct MaxBalance {
+    float operator()(const Edge &edge, float) const noexcept {
+        switch (edge.getProvenValue()) {
+            case ProvenValue::LOSS:    return 0.0f;   // 已证明必输 → 绝不选
+            case ProvenValue::DRAW:    return 1.0f * getVirtualLoss(edge);
+            case ProvenValue::UNKNOWN: return (1.0f - std::fabs(edge.getWinRate() - edge.getLossRate()))
+                                              * getVirtualLoss(edge);
+            case ProvenValue::WIN:     return 0.0f;   // 已证明必胜 → 也不要（那就不"平衡"了）
+        }
+    }
+};
+```
+
+三个关键设计，都比我们现在的 BAL3 细：
+
+| 设计 | 他们的做法 | 我们的 BAL3 |
+|---|---|---|
+| 平衡度量 | `1 − \|W − L\|`（**胜率与败率分开**，天然含和棋信息） | `\|V\|`（value 头单标量，无和棋概念） |
+| 已证胜负 | 求解器已证明胜/负的着法**权重直接置 0**，不参与平衡 | 没有求解器前置，纯靠 value |
+| 探索 | 乘 `getVirtualLoss(edge)`，同一批里自动分散到不同候选 | TOPK=20 内取 \|V\| 最小，可能反复选中同一点 |
+
+`balance_depth` 不是固定值，构造时传入；`BalancedSelector` 只在**深度小于 balance_depth 的层**
+用平衡算子，更深的层退回基础选择器（正常求胜）——即**只在开局段强制平衡，进入中盘立刻恢复正常搜索**。
+
+### 8.4b 顺带一个巧合：他们的 15×15 网络和我们同尺寸
+
+`src/player/configuration.cpp:29`：`conv_networks["freestyle_15"] = "freestyle_conv_8x128_15x15.bin"`
+—— 文件名里直接写了结构：**8 个残差块 × 128 通道**，跟我们 v24 的 `128ch × 8 res block`（2.51M 参数）
+是同一量级。所以「网络容量不够」不能解释我们的棋力差距，差距更可能在训练数据分布与搜索预算上。
+
+另：issue #11（2024-05）报的 `FREESTYLE rule is not supported on 15x15 board` 是当时的真实限制，
+现在 `ProgramManager.cpp:537` 已改成 `board_size_equal_to(cfg, 20) or board_size_equal_to(cfg, 15)`，
+即 **15×15 无禁手现已支持**，但需要单独一份 `freestyle_conv_8x128_15x15.bin` 权重。
+
+### 8.5 743 个提交的主题分布（全部 API 拉取）
+
+| 年份 | 提交数 |
+|---|---|
+| 2021 | 127 |
+| 2022 | **251**（最活跃） |
+| 2023 | 210 |
+| 2024 | 42 |
+| 2025 | 58 |
+| 2026（到 6 月） | 55 |
+
+按关键词归类（可重叠）：
+
+| 主题 | 总命中 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+|---|---|---|---|---|---|---|---|
+| search 搜索 | 93 | 19 | **47** | 13 | 7 | 2 | 5 |
+| network 网络 | 43 | 2 | 6 | 15 | 6 | 6 | 8 |
+| training 训练目标 | 44 | 5 | 15 | 13 | 3 | 5 | 3 |
+| gating/eval 门控评估 | 40 | 8 | 5 | 13 | 4 | 7 | 3 |
+| rules/forbid 规则禁手 | 38 | 6 | **20** | 7 | 3 | 0 | 2 |
+| protocol/GUI | 39 | 14 | 12 | 10 | 2 | 0 | 1 |
+| perf/hw 性能 | 36 | 5 | 15 | 6 | 4 | 6 | 0 |
+| dataset | 17 | 1 | 3 | 7 | 1 | 2 | 3 |
+| **opening 开局** | **10** | 1 | 5 | 3 | 1 | 0 | 0 |
+
+**读法**：开局平衡相关只有 10 个提交、且在 2024 年后就完全停摆；2025–2026 的精力集中在
+**网络结构 + 训练目标**（transformer、MoE、辅助目标、蒸馏、SWA、SPSA、gating）。
+
+### 8.6 该文件提交史之外，`src/networks` 的完整实验线（43 条里筛「Added」类）
+
+```
+2022-02-04  Added new neural network evaluator.
+2022-11-19  Added experimental alpha-beta search with nnue.
+2023-01-22  Added action values head to the network.       ← 给每个候选点单独的值头
+2023-01-26  Added alternative bottleneck network architecture.
+2023-03-16  Added network that doesn't use extra input features.   ← 输入特征消融
+2023-04-09  Added bottleneck network.
+2023-04-22  Added more network architectures.
+2023-05-24  Added nnue-like evaluation.        → 2023-05-28 Removed nnue for now.
+2024-02-18  Added new global pooling block.
+2024-07-30  Added transformer network.          ← 2024 年开始换范式
+2024-09-16  Added second transformer variant.
+2025-04-08  Added new network architectures.
+2025-04-16  Added knowledge distillation training.
+2025-04-29  Added option for using SWA networks during training and evaluation.
+2026-02-01  Added experimental moves left network.        ← 至今 experimental
+2026-02-01  Added fast networks intended for a-b search.
+2026-02-20  Added mixture of experts network.
+2026-03-26  Added auxiliary targets.
+2026-03-10  Added more blocks.
+```
+
+有意思的对照：`2023-01-22 Added action values head`（逐点值头）→ `2023-03-16 Reverted to using
+old training target`（3 天后回滚）。**他试过「更细的值目标」，也试过「逐点 action values」，
+最终都退回到「访问分布 policy + 终局硬标签 value」+ 一个额外的 `action_values_target` 但只作为
+辅助输出。** 这和我们 qa 软标签走的路正好相反方向，值得记一笔。
+
+### 8.7 结论补正
+
+- 原文第 4 节我写「仓库没有 rationale」——**不准确**：rationale 存在于 **issue #6 的评论**里，
+  作者明确给出了「通用 + 可证明正确 + 不用启发式」三条理由。
+- 原文说「threshold 0.1 是最终值」——**需要再分一层**：自对弈**训练侧**的过滤是 `|V−0.5| < 0.1`
+  （`OpeningGenerator`），而**比赛侧**的 swap2 平衡用的是上面 `MaxBalance` 的
+  `1 − |W − L|` 且排除已证胜负。两处不是同一个实现，别混。
