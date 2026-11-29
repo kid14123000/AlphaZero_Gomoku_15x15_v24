@@ -199,8 +199,11 @@ async function initVersionSelect() {
     const ws = r.weights || [];
     const vers = [...new Set(ws.map(w => w.version))];
     const sel = document.getElementById('verSel');
+    // 版本别名（v24c_arc 这种机器名不该直接给人看）
+    const VNAME = {v24: 'v24（本轮）', v24b: 'v24b', v24d: 'v24d（本轮）',
+                   v24c_arc: 'v24c 归档（上一轮血统）'};
     sel.innerHTML = vers.length
-      ? vers.map(v => `<option value="${v}">${v}</option>`).join('')
+      ? vers.map(v => `<option value="${v}">${VNAME[v] || v}</option>`).join('')
       : '<option value="">无权重</option>';
     const want = r.active_weight_version || r.active;
     if (want && vers.includes(want)) sel.value = want;

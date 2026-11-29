@@ -88,6 +88,12 @@ VERSIONS = [
     #   ✅ 但代码文件是 Gomoku-v0_pt_v24b.py 的最新版（内含 v24d 的 BAL3 逻辑，md5 与服务器一致）。
     #   放在 v24 之后：scan_weights 按 path 去重，权重标签仍是 [v24]，与文件名相符。
     ('v24d', 'gomoku_checkpoints_v24', 'Gomoku-v0_pt_v24b.py', 'v24d'),
+    # ★ 2026-11-29: 上一轮 v24c 的归档（197 个权重 it0~it218）。
+    #   🚨 与当前这轮【不是同一条血统】：实测 it0 的 md5 都不同
+    #      （当前 27298181… / 归档 ffadcb99…），日期也不重叠
+    #      （归档 11-15~11-22，当前 11-22~11-29）⇒ 数值/趋势【不能跨这两条线比】。
+    #   单独放一个版本条目、标签写明「归档」，就是为了在选单里可区分、不混算。
+    ('v24c_arc', 'gomoku_checkpoints_v24_v24c_run1', 'Gomoku-v0_pt_v24b.py', 'v24c归档'),
 ]
 
 _mod_cache = {}
@@ -227,7 +233,8 @@ def scan_weights():
                 _done_files.add(f)
                 label = '最新权重' if f == 'weights.pt' else f.replace('.pt', '').replace('weights_it', '代')
                 # 文件名可能已带版本后缀（如 weights_it5_v3.pt），label 去重
-                label = label.replace(f'_{disp}', '')
+                # 文件名里可能带权重后缀（_v24），归档版本的 disp 是「v24c归档」匹配不到它
+                label = label.replace(f'_{disp}', '').replace('_v24', '')
                 weights.append({'file': f, 'label': f'{label} [{disp}]',
                                 'path': os.path.join(d, f), 'version': version,
                                 'dir': d})
