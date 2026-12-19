@@ -130,6 +130,7 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
           <button onclick="setTemp(0.25)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer">0.25</button>
           <button onclick="setTemp(0.15)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer" title="0.15 = 训练中盘平台值(v36 调度 step≥8)">0.15</button>
           <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="勾选后 τ 自动跟随 v36 训练调度: step0-3: 1.0→0.6, step4-7: 0.6→0.15, step≥8: 0.15 平台(按摆谱手数)"><input type="checkbox" id="tempFollow" checked onchange="onTempFollow()"> 跟随训练调度</label>
+          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="uctie (2026-12-19 训练代码同款): UCB 打平时按 prior(policy) 取最大，而不是 nanargmax 取索引 0 (=A15 角落)。关掉=旧行为(平局取索引0)。改后需重跑模拟"><input type="checkbox" id="pUctie" checked> uctie</label>
         </div>
         <div id="tempHint" style="font-size:11px;color:#64748b;margin-top:3px"></div>
         <div style="display:flex;gap:5px;margin-top:6px;align-items:center;flex-wrap:wrap">
@@ -1048,7 +1049,7 @@ function renderTopList() {
 }
 
 // ── MCTS 参数面板 (默认值 = 训练配方) ──
-const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03};
+const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03, uctie: true};
 setParams(MCTS_DEFAULTS);
 loadCfgList();
 // 温度偏好持久化 (跟随开关 + 手动值)
@@ -1064,13 +1065,16 @@ function setParams(p) {
   document.getElementById('pCbase').value = p.c_base;
   document.getElementById('pPexp').value = p.prior_exploration_fraction;
   document.getElementById('pAlpha').value = p.dirichlet_alpha;
+  const cbU = document.getElementById('pUctie');
+  if (cbU) cbU.checked = (p.uctie === undefined ? MCTS_DEFAULTS.uctie : !!p.uctie);
 }
 function getParams() {
   return {
     c_init: parseFloat(document.getElementById('pCinit').value) || MCTS_DEFAULTS.c_init,
     c_base: parseFloat(document.getElementById('pCbase').value) || MCTS_DEFAULTS.c_base,
     prior_exploration_fraction: parseFloat(document.getElementById('pPexp').value) ?? MCTS_DEFAULTS.prior_exploration_fraction,
-    dirichlet_alpha: parseFloat(document.getElementById('pAlpha').value) ?? MCTS_DEFAULTS.dirichlet_alpha
+    dirichlet_alpha: parseFloat(document.getElementById('pAlpha').value) ?? MCTS_DEFAULTS.dirichlet_alpha,
+    uctie: document.getElementById('pUctie') ? document.getElementById('pUctie').checked : MCTS_DEFAULTS.uctie
   };
 }
 function cfgStore() { return JSON.parse(localStorage.getItem('mcts_cfgs') || '{}'); }
@@ -1119,7 +1123,7 @@ async function load() {
     body: JSON.stringify({sim: sim, stones: myStones, weight: weight,
       c_init: params.c_init, c_base: params.c_base,
       prior_exploration_fraction: params.prior_exploration_fraction,
-      dirichlet_alpha: params.dirichlet_alpha})}).then(d => d.json());
+      dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie})}).then(d => d.json());
   if (!r.ok) { document.getElementById('meta').textContent = '❌ ' + (r.error || '失败'); return; }
   const playerName = r.player === 1 ? '黑' : '白';
   document.getElementById('meta').textContent =

@@ -2267,10 +2267,12 @@ def _paper_search(agent, canonical, player=None, sim=800, pef=None, last_move=No
         _agent_search(agent, canonical, player=player, last_move=last_move)
 
 
-def _traced_search(agent, board, prior_noise, path, player=None, last_move=None):
+def _traced_search(agent, board, prior_noise, path, player=None, last_move=None, uctie=False):
     """追踪版 MCTS search（复制 v6 search 逻辑 + 记录递归路径）。
     board = canonical (当前玩家视角). path 记录: node(选点)/leaf(predict v)/terminal(终局)
     player: 当前层绝对颜色 (v18 ch2 需要); None 默认黑 (兼容旧版)
+    uctie: 2026-12-19 训练代码同款 —— UCB 打平时按 prior(policy) 取最大，
+           而不是 np.nanargmax 取索引 0（索引 0 = (0,0) = A15）
     返回 (v, 是否叶子)"""
     import numpy as np
     s = board.tobytes()
@@ -2314,7 +2316,18 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None)
     else:
         prior = agent.policy[s]
     ub = np.where(agent.valid[s], agent.q[s] + coef * prior, np.nan)
-    location_index = int(np.nanargmax(ub))
+    if uctie:
+        # 2026-12-19 训练代码同款: UCB 并列时按 prior 取最大 (见 Gomoku-v0_pt_v24b.py search())
+        _ubf = ub.reshape(-1)
+        _mx = np.nanmax(_ubf)
+        _cand = np.where(_ubf >= _mx)[0]
+        if len(_cand) > 1:
+            _pp = np.asarray(prior).reshape(-1)
+            location_index = int(_cand[np.argmax(_pp[_cand])])
+        else:
+            location_index = int(_cand[0])
+    else:
+        location_index = int(np.nanargmax(ub))
     location = np.unravel_index(location_index, board.shape)
     path.append({'type': 'node', 'depth': len(path),
                  'action': [int(location[0]), int(location[1])],
@@ -2324,7 +2337,7 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None)
     # ★ 递归下去时 plane3 = 刚选的这一手 (子局面的真实"上一手") (2026-09-27)
     next_v, _ = _traced_search(agent, next_canonical, prior_noise, path,
                                player=-player if player is not None else None,
-                               last_move=(int(location[0]), int(location[1])))
+                               last_move=(int(location[0]), int(location[1])), uctie=uctie)
     v = next_player * next_v
     # ── 回溯: 更新挂起局面的 MCTS 参数 q 和 count ──
     agent.count[s][location] += 1
@@ -2386,6 +2399,8 @@ def api_mcts_viz():
         t_agent.c_base = float(data.get('c_base', 19652))
         t_agent.prior_exploration_fraction = float(data.get('prior_exploration_fraction', 0.25))
         t_agent.dirichlet_alpha = float(data.get('dirichlet_alpha', 0.03))
+        # 2026-12-19 uctie 开关: UCB 并列时按 prior 取最大 (训练代码 12-19 起默认开)
+        uctie = bool(data.get('uctie', True))
         sd = torch.load(wpath, map_location=mod.device)
         t_agent.net.load_state_dict(sd)
         t_agent.net.to(mod.device)
@@ -2413,7 +2428,7 @@ def api_mcts_viz():
                       'path': [{'type': 'leaf', 'depth': 0, 'v': init_v}] if init_v is not None else []})
         for i in range(sim):
             path = []
-            _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m)
+            _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m, uctie=uctie)
             # 本次模拟最终深度 = 末尾 leaf/terminal 节点的 depth+1 (1基层数)
             final_depth = 0
             for pnode in reversed(path):
