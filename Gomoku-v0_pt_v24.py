@@ -353,7 +353,15 @@ class AlphaZeroAgent:
         # 原因: temp=1e-3 时 exp(log_p/temp)=exp(log_p*1000) 全下溢→soft全0→0/0=NaN 崩溃
         # 语义: 1e-3 本就是"接近贪心", argmax 等价且数值安全
         if temperature <= 1e-2 or greedy:
-            location_index = np.argmax(prob.reshape(-1))
+            # 2026-12-19 uctie: 平局按 policy prior 取最大（原来 argmax 取索引 0 → A15）
+            _flat = prob.reshape(-1)
+            _mx = _flat.max()
+            _cand = np.where(_flat >= _mx)[0]
+            if len(_cand) > 1:
+                _pr = self.policy[s].reshape(-1)
+                location_index = int(_cand[np.argmax(_pr[_cand])])
+            else:
+                location_index = int(_cand[0])
         else:
             # 按 temperature 软化后的分布采样 (temp 较大时 exp 不消失, 安全)
             log_p = np.log(prob + 1e-12)
@@ -538,7 +546,16 @@ class AlphaZeroAgent:
         else:
             prior = self.policy[s]
         ub = np.where(self.valid[s], self.q[s] + coef * prior, np.nan)
-        location_index = np.nanargmax(ub)
+        # 2026-12-19 uctie: UCB 平局按 prior 取最大（原来 nanargmax 取索引 0 → A15）
+        #   与 Gomoku-v0_pt_v24b.py search() 同口径；web 各页默认走这条
+        _ubf = ub.reshape(-1)
+        _mx = np.nanmax(_ubf)
+        _cand = np.where(_ubf >= _mx)[0]
+        if len(_cand) > 1:
+            _pp = prior.reshape(-1)
+            location_index = int(_cand[np.argmax(_pp[_cand])])
+        else:
+            location_index = int(_cand[0])
         location = np.unravel_index(location_index, board.shape)
 
         (next_board, next_player), _, _, _ = self.env.next_step(
