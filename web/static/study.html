@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>摆谱研究 · AlphaZero</title>
+<script src="/static/chart.min.js"></script>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; background: #0b1220; color: #e2e8f0; min-height: 100vh; }
@@ -141,6 +142,11 @@ canvas#board { display: block; cursor: pointer; width: 100%; height: auto; }
         <h3>落子记录</h3>
         <div class="history" id="history"><span style="color:#605030;">摆棋后显示</span></div>
       </div>
+    </div>
+
+    <div class="panel" id="wrPanel" style="display:none">
+      <h3>📈 棋谱胜率曲线 <span id="wrMeta" style="font-weight:normal;font-size:11px;color:#605030"></span></h3>
+      <div style="position:relative;height:180px;width:100%"><canvas id="wrChart"></canvas></div>
     </div>
 
     <div class="panel">
@@ -447,6 +453,47 @@ async function loadPositionList() {
     `<option value="${i}">${p.name}${p.tag ? ' [' + p.tag + ']' : ''}${p.created ? ' ·' + p.created : ''}</option>`).join('');
   document.getElementById('posCount').textContent = positionsCache.length + ' 个';
 }
+// ── 棋谱胜率曲线 (2026-12-19): 来自 positions 条目的 wr 字段
+//   wr = {our_color, pts: [[move, our_wr, q_wr, ours], ...]}  (评测页保存时带入)
+let posWrChart = null;
+function drawPosWr(p) {
+  try {
+    const panel = document.getElementById('wrPanel');
+    const cv = document.getElementById('wrChart');
+    if (posWrChart) { posWrChart.destroy(); posWrChart = null; }
+    const wr = p && p.wr;
+    if (!panel || !cv || !wr || !wr.pts || !wr.pts.length) { if (panel) panel.style.display = 'none'; return; }
+    panel.style.display = '';
+    const pts = wr.pts;
+    const col = wr.our_color === -1 ? '白' : '黑';
+    const meta = document.getElementById('wrMeta');
+    const last = pts[pts.length - 1];
+    if (meta) meta.textContent = `(我方执${col} · ${pts.length} 手 · 末点 value ${last[1]}%)`;
+    posWrChart = new Chart(cv.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: pts.map(x => String(x[0])),
+        datasets: [
+          { label: '我方 Q 胜率 %', data: pts.map(x => x[2]), borderColor: '#0369a1',
+            fill: false, tension: .3, borderWidth: 2, spanGaps: true,
+            pointRadius: 2, pointBackgroundColor: pts.map(x => x[3] ? '#0369a1' : '#ea580c') },
+          { label: '我方 value 胜率 %', data: pts.map(x => x[1]), borderColor: '#b45309',
+            backgroundColor: 'rgba(180,83,9,.10)', fill: true, tension: .3, borderWidth: 2,
+            pointRadius: 2, pointBackgroundColor: pts.map(x => x[3] ? '#0369a1' : '#ea580c') }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        plugins: { legend: { labels: { color: '#e8d5b0', boxWidth: 10, font: { size: 10 } } } },
+        scales: {
+          x: { ticks: { color: '#a08060', font: { size: 9 }, maxTicksLimit: 16 }, grid: { color: 'rgba(160,128,96,.15)' } },
+          y: { min: 0, max: 100, ticks: { color: '#a08060', font: { size: 9 }, stepSize: 20 }, grid: { color: 'rgba(160,128,96,.15)' } }
+        }
+      }
+    });
+  } catch (e) { console.error('[posWr]', e); }
+}
+
 async function loadPosition() {
   const idx = parseInt(document.getElementById('posSelect').value);
   const p = positionsCache[idx];
@@ -464,6 +511,7 @@ async function loadPosition() {
   document.getElementById('resultPanel').classList.remove('show');
   updateUI();
   drawBoard();
+  drawPosWr(p);      // ★ 2026-12-19: 棋谱带的胜率曲线 (wr 字段)
 }
 async function deletePosition() {
   const idx = parseInt(document.getElementById('posSelect').value);

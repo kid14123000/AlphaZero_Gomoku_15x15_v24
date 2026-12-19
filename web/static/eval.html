@@ -457,7 +457,12 @@ async function savePosition() {
   // 若用户输入带空格或未输入 → 直接给唯一名; 否则拼接后缀
   const finalName = name ? (name + suffix) : ('Rapfi测评_' + new Date().toISOString().slice(5, 19).replace(/[T:]/g, '').slice(0, 12) + suffix);
   const r = await fetch(API + '/api/positions/save', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({name: finalName, tag: 'Rapfi测评', stones})}).then(d => d.json());
+    body: JSON.stringify({name: finalName, tag: 'Rapfi测评', stones,
+      // ★ 2026-12-19: 胜率曲线 (value + Q) 跟棋谱一起存, 摆谱/复盘页可回看
+      wr: (st && st.state && st.state.wr_history) ? {
+        our_color: st.state.our_color,
+        pts: st.state.wr_history.map(p => [p.move, p.our_wr, p.q_wr, p.ours ? 1 : 0])
+      } : null})}).then(d => d.json());
   if (r.ok) {
     document.getElementById('posName').value = '';
     document.getElementById('status').textContent = '✅ 棋谱「' + finalName + '」已保存';

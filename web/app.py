@@ -1510,12 +1510,30 @@ def api_positions_save():
                 score = None
         except Exception:
             score = None
+    # ★ 2026-12-19 用户: 胜率数据要跟棋谱一起存 —— 测评页保存时带 wr_history
+    #   wr = {'our_color': 1/-1, 'pts': [[move, our_wr, q_wr, ours(0/1)], ...]}
+    #   存紧凑数组(不是 dict 列表), 40 手 ≈ 1KB; 点数上限 400 (单局最多 225 手)
+    wr = data.get('wr')
+    if isinstance(wr, dict) and isinstance(wr.get('pts'), list):
+        _pts = []
+        for p in wr['pts'][:400]:
+            try:
+                _pts.append([int(p[0]), (None if p[1] is None else float(p[1])),
+                             (None if p[2] is None else float(p[2])), int(p[3] or 0)])
+            except Exception:
+                continue
+        wr = {'our_color': int(wr.get('our_color', 1)), 'pts': _pts} if _pts else None
+    else:
+        wr = None
     positions = _load_positions()
     # 同名覆盖
     positions = [p for p in positions if p.get('name') != name]
-    positions.append({'name': name, 'tag': tag, 'stones': stones, 'answer': answer,
-                      'score': score, 'meta': meta,     # ★ 对弈保存自动带的 权重/sim/执色/赢家
-                      'created': time.strftime('%Y-%m-%d %H:%M')})
+    _entry = {'name': name, 'tag': tag, 'stones': stones, 'answer': answer,
+              'score': score, 'meta': meta,     # ★ 对弈保存自动带的 权重/sim/执色/赢家
+              'created': time.strftime('%Y-%m-%d %H:%M')}
+    if wr:
+        _entry['wr'] = wr                     # ★ 胜率曲线数据 (2026-12-19)
+    positions.append(_entry)
     _save_positions(positions)
     return jsonify({'ok': True, 'positions': positions})
 
