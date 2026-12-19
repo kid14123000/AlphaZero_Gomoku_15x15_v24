@@ -3017,6 +3017,7 @@ def api_eval_step():
         # ★ 输入 plane3 = 最后一手 (2026-09-27 修): stones 有序 → 最后一项就是上一手 ✓
         #   不传的话 plane3 恒 0 → 与训练时输入分布不一致 (实测值函数差可达 0.26) ✗
         _last_mv = _lm_of(stones)
+        q_move = None            # ★ 2026-12-19: 我方落子的 Q (搜索给出, 我方视角); Rapfi 步为 None
         if who == '我方':
             # ★ 2026-12-03 对齐 PK decide(): 默认跨步复用搜索树
             #   (原实现每步 reset_mcts → 每步只有 sim 次全新搜索, 实测弱一档)
@@ -3043,6 +3044,13 @@ def api_eval_step():
                 pv = pv ** (1.0 / temp)
                 pv = pv / pv.sum()
                 action = tuple(np.unravel_index(int(np.random.choice(pv.size, p=pv)), (15, 15)))
+            # ★ 2026-12-19: 记录我方落子的 Q (搜索给出的该手价值; agent.q 为行棋方视角 = 我方)
+            try:
+                _qarr = agent.q.get(s)
+                if _qarr is not None and np.isfinite(_qarr[action]):
+                    q_move = float(_qarr[action])
+            except Exception as _e:
+                print(f'[eval-q] {_e}')
         else:
             mv = engine.move(stones)
             if mv is None:
@@ -3064,7 +3072,7 @@ def api_eval_step():
         st['stones'].append((int(action[0]), int(action[1]), current))
         st['moves'] += 1
         st['history'].append({'move': st['moves'], 'who': who, 'r': int(action[0]), 'c': int(action[1]), 'color': current})
-        _eval_record_wr()          # ★ 每步后追加我方 value 胜率点 (含终局那一步)
+        _eval_record_wr(q=q_move)   # ★ 每步后追加我方 value + Q 胜率点 (含终局那一步)
         winner = st['_env'].get_winner(obs2)
         if terminated or truncated:
             st['winner'] = int(winner)
@@ -3101,12 +3109,16 @@ def api_eval_reset():
         return jsonify({'ok': False, 'error': str(e)})
 
 
-def _eval_record_wr():
+def _eval_record_wr(q=None):
     """测评每步后追加一个「我方 value 胜率」点 (棋力测评页画曲线用)。
 
     视角 = 我方执色 (we_black → 黑, 否则白) → 曲线恒为"我方胜率":
     我方 value 头越自信越高 ✓ (终点≈100 = 赢 / ≈0 = 输 → 曲线本身也是 value 准确度的体检)
     move = 当前手数; 0 = 开局(预设手之后, 还没走子); 异常一律吞掉(辅助功能不能拖垮对弈)
+
+    ★ 2026-12-19 新增 Q 曲线: q = 我方落子那手的 Q (搜索给出, 我方视角, -1~1)
+      → q_wr = (q+1)/2*100 = 该手价值的胜率尺度; Rapfi 步不搜索 → q_wr=None (曲线断开)
+      对方胜率一律取 1-我方(=100-x), 不单独算 (零和)
     """
     try:
         st = EVAL_STATE
@@ -3120,12 +3132,20 @@ def _eval_record_wr():
         color = 1 if st.get('we_black') else -1
         wr = _agent_side_wr(st.get('agent'), st.get('board'), color,
                             last_move=_lm_of(stones))
+        q_wr = None
+        if q is not None:
+            try:
+                q_wr = round(max(0.0, min(1.0, (float(q) + 1.0) / 2.0)) * 100, 1)
+            except Exception:
+                q_wr = None
         hist = st.get('history') or []
         who = hist[-1]['who'] if hist else '开局'
         st.setdefault('wr_history', []).append({
             'move': int(st.get('moves', 0)), 'color': color,
             'our_wr': wr, 'who': who,
             'ours': bool(hist) and who == '我方',
+            'q': (round(float(q), 4) if q is not None else None),
+            'q_wr': q_wr,
         })
     except Exception as e:
         print(f'[eval-wr] {e}')

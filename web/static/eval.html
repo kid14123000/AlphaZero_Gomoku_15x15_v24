@@ -62,7 +62,7 @@
       <canvas id="board" width="480" height="480"></canvas>
     </div>
     <div class="wr-wrap">
-      <div class="wr-title">📈 我方 value 胜率 <span id="wrMeta">(每步后用我方权重的 value 头预测)</span></div>
+      <div class="wr-title">📈 胜率曲线 (Q 胜率 + value 胜率) <span id="wrMeta">(每步后用我方权重的 value 头预测；Q=我方落子那手的搜索 Q；对方=100−我方)</span></div>
       <canvas id="wrChart" height="190"></canvas>
     </div>
   </div>
@@ -215,11 +215,11 @@ async function initVersionSelect() {
 }
 initVersionSelect();
 
-// ── 📈 我方 value 胜率曲线 (2026-10-01 用户: 棋力测评页也要) ──
-//   数据 = 后端 wr_history: 每步后用【我方权重】的 value 头预测"我方胜率"
-//   口径: 只跑 value 头 (不走 MCTS / 不加 Dirichlet 噪声), 视角 = 我方执色, plane3 = 上一手 ✓
-//   读法: 这是我方 value 头的"自我判断" —— 终局那点 ≈100(赢)/≈0(输) 才算准;
-//         若与真实胜负相反 = value 不靠谱 (和 MCTS 判定打架时, 它的可信度更低)
+// ── 📈 胜率曲线 (Q 胜率 + value 胜率, 我方视角; 对方 = 100 - 我方) ──
+//   数据 = 后端 wr_history:
+//     our_wr = 每步后用【我方权重】的 value 头预测"我方胜率" (干净前向, 无 MCTS/无噪声)
+//     q_wr   = 我方落子那手的 Q (MCTS 搜索给出, 我方视角) → (q+1)/2*100; Rapfi 步无 Q → null
+//   对方胜率一律 = 100 - 我方 (零和, 不单独算)
 let wrChart = null;
 const wrHalfPlugin = {
   id: 'wrHalfLine',
@@ -241,40 +241,72 @@ function drawWrChart(state) {
   try {
     const cv = document.getElementById('wrChart');
     if (!cv || !state) return;
-    const hist = (state.wr_history || []).filter(p => p.our_wr !== null && p.our_wr !== undefined);
+    const all = (state.wr_history || []);
+    const hist = all.filter(p => p.our_wr !== null && p.our_wr !== undefined);
     const col = state.our_color === -1 ? '白' : '黑';
     const meta = document.getElementById('wrMeta');
+    const lastP = hist.length ? hist[hist.length - 1] : null;
     if (meta) {
       meta.textContent = hist.length
-        ? `(我方执${col} · 干净前向·无MCTS/无噪声 · 逐手 value · 末点 ${hist[hist.length-1].our_wr}%)`
+        ? `(我方执${col} · value 逐手 · 末点 ${lastP.our_wr}% ｜ Q 曲线=我方落子那手的 Q(每 2 手一点) ｜ 对方=100-我方)`
         : `(我方执${col} · 尚无数据)`;
     }
     if (wrChart) { wrChart.destroy(); wrChart = null; }
     if (!hist.length) return;
+    const qwr = hist.map(p => (p.q_wr === null || p.q_wr === undefined) ? null : p.q_wr);
+    const qwrOpp = qwr.map(x => x === null ? null : +(100 - x).toFixed(1));
+    const vwrOpp = hist.map(p => p.our_wr === null ? null : +(100 - p.our_wr).toFixed(1));
     wrChart = new Chart(cv.getContext('2d'), {
       type: 'line',
       data: {
         labels: hist.map(p => p.move === 0 ? '开局' : String(p.move)),
-        datasets: [{
-          label: '我方 value 胜率 %',
-          data: hist.map(p => p.our_wr),
-          borderColor: '#b45309', backgroundColor: 'rgba(180,83,9,.10)',
-          fill: true, tension: .3, borderWidth: 2,
-          pointRadius: 2.5, pointHoverRadius: 4,
-          // 点色 = 这一步谁走的: 蓝=我方 / 橙=Rapfi (与右侧历史列表同色)
-          pointBackgroundColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c'),
-          pointBorderColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c')
-        }]
+        datasets: [
+          {
+            label: '我方 Q 胜率 % (落子那手)',
+            data: qwr,
+            borderColor: '#0369a1', backgroundColor: 'rgba(3,105,161,.08)',
+            fill: false, tension: .3, borderWidth: 2, spanGaps: true,
+            pointRadius: 2.5, pointHoverRadius: 4,
+            pointBackgroundColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c'),
+            pointBorderColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c')
+          },
+          {
+            label: '对方 1−Q %',
+            data: qwrOpp,
+            borderColor: 'rgba(3,105,161,.35)', backgroundColor: 'transparent',
+            fill: false, tension: .3, borderWidth: 1, borderDash: [4, 3], spanGaps: true,
+            pointRadius: 0, pointHoverRadius: 3
+          },
+          {
+            label: '我方 value 胜率 %',
+            data: hist.map(p => p.our_wr),
+            borderColor: '#b45309', backgroundColor: 'rgba(180,83,9,.10)',
+            fill: true, tension: .3, borderWidth: 2,
+            pointRadius: 2.5, pointHoverRadius: 4,
+            // 点色 = 这一步谁走的: 蓝=我方 / 橙=Rapfi (与右侧历史列表同色)
+            pointBackgroundColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c'),
+            pointBorderColor: hist.map(p => p.ours ? '#0369a1' : '#ea580c')
+          },
+          {
+            label: '对方 1−value %',
+            data: vwrOpp,
+            borderColor: 'rgba(180,83,9,.35)', backgroundColor: 'transparent',
+            fill: false, tension: .3, borderWidth: 1, borderDash: [4, 3],
+            pointRadius: 0, pointHoverRadius: 3
+          }
+        ]
       },
       options: {
         responsive: true, maintainAspectRatio: false, animation: false,
         plugins: {
-          legend: { display: true, labels: { color: '#4a3418', boxWidth: 10, font: { size: 10 } } },
+          legend: { display: true, labels: { color: '#4a3418', boxWidth: 10, font: { size: 9 } } },
           tooltip: {
             callbacks: {
               afterLabel: (c) => {
                 const p = hist[c.dataIndex];
-                return p ? `落子方: ${p.who} · 我方执${col}` : '';
+                if (!p) return '';
+                const q = (p.q === null || p.q === undefined) ? '—' : p.q.toFixed(3);
+                return `落子方: ${p.who} · Q=${q} · 我方执${col}`;
               }
             }
           }
@@ -285,7 +317,7 @@ function drawWrChart(state) {
                title: { display: true, text: '手数 (点色: 蓝=我方 橙=Rapfi)', color: '#806040', font: { size: 9 } } },
           y: { min: 0, max: 100, ticks: { color: '#806040', font: { size: 9 }, stepSize: 20 },
                grid: { color: 'rgba(120,80,30,.12)' },
-               title: { display: true, text: '我方 value 胜率 %', color: '#806040', font: { size: 9 } } }
+               title: { display: true, text: '胜率 %', color: '#806040', font: { size: 9 } } }
         }
       },
       plugins: [wrHalfPlugin]
