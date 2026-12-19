@@ -30,3 +30,7 @@ web/positions.json.before_lab
 
 # macOS
 .DS_Store
+
+# 运行时结果与备份文件不入库
+web/quiz_results.json
+*.bak_*

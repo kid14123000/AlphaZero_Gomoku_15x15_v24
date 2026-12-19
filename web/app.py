@@ -2937,6 +2937,10 @@ def api_eval_start():
                 try: engine.close()
                 except Exception: pass
                 return jsonify({'ok': False, 'error': 'first_black 参数无效(需 {r,c})'})
+        if not preset and data.get('random_first'):
+            # ★ 2026-12-03: 随机中心 5×5 首手（与 PK 口径一致）
+            import random as _rnd
+            preset.append((_rnd.randint(5, 9), _rnd.randint(5, 9)))
         _pr = 1                                        # 预设从黑开始, 逐手交替
         for _i, (pr, pc) in enumerate(preset):
             if not (0 <= pr < 15 and 0 <= pc < 15):
@@ -2965,6 +2969,8 @@ def api_eval_start():
             'wr_history': [],          # ★ 我方 value 胜率曲线点 (2026-10-01)
             'config': {'weight': weight, 'sim': sim, 'depth': depth, 'we_black': we_black,
                        'temperature': temperature, 'first_black': bool(preset),
+                       'tree_reuse': bool(data.get('tree_reuse', True)),
+                       'random_first': bool(data.get('random_first', False)),
                        'preset_moves': [{'r': r, 'c': c} for r, c in preset]},
             '_env': env,
         })
@@ -2997,7 +3003,10 @@ def api_eval_step():
         #   不传的话 plane3 恒 0 → 与训练时输入分布不一致 (实测值函数差可达 0.26) ✗
         _last_mv = _lm_of(stones)
         if who == '我方':
-            agent.reset_mcts()
+            # ★ 2026-12-03 对齐 PK decide(): 默认跨步复用搜索树
+            #   (原实现每步 reset_mcts → 每步只有 sim 次全新搜索, 实测弱一档)
+            if not st['config'].get('tree_reuse', True):
+                agent.reset_mcts()
             # ✅ 干净搜索 (prior_noise=False) + argmax = 最强着法; 带噪声会稀释堵点先验 → 活三/活四不堵
             # (2026-08-22 用户指出; 2026-08-23 用户拍板 eval 要最强棋力 → 代码与注释统一为 False)
             # v18: search 需传 player (ch2 视角), 否则递归 -player = -None 崩 (2026-08-23 修复)
