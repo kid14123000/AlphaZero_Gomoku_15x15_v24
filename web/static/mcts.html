@@ -102,6 +102,7 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <button onclick="useGameBoard()" style="background:#1e293b;color:#7dd3fc;border:1px solid #475569;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">📋 取当前对弈局面</button>
     <span style="flex:1"></span>
     <button onclick="undoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↩ 回退</button>
+    <button onclick="restorePosition()" title="恢复到载入题目的原始局面 (清除你后来手动加的/删的子)" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↺ 复原题目</button>
     <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↪ 前进</button>
     </div>
     </div>
@@ -381,6 +382,18 @@ function redoStone() {
 
 function clearStones() { myStones = []; redoStack = []; setColor(1); drawSetupBoard(); }
 
+// ── 复原题目 (2026-12-25 用户): 回到载入某道题/某个局面时的原始子序, 丢掉之后手动改动 ──
+let posSnapshot = null;   // [{r,c,v,n}] 载入时的副本
+function snapPosition() { posSnapshot = myStones.map(s => ({...s})); }
+function restorePosition() {
+  if (!posSnapshot || !posSnapshot.length) { alert('还没有载入题目 (先在下拉里选一个局面加载)'); return; }
+  myStones = posSnapshot.map(s => ({...s}));
+  redoStack = [];
+  const nb = myStones.filter(s => s.v === 1).length;
+  setColor(nb === myStones.length - nb ? 1 : -1);
+  drawSetupBoard();
+}
+
 // 模拟完成后在摆谱棋盘上叠加 AI 决策标注: TOP6 排名圈(深→浅) + best 金色★
 // 用户落子/撤销/清空/取对弈局面会触发 drawSetupBoard() 全量重绘 → 标注自然消失
 function drawSetupMarkers() {
@@ -420,6 +433,7 @@ function useGameBoard() {
     const arr = (st.stones || []).slice();
     // 按落子顺序排序: stones 里 v 是实际颜色, 但顺序按落子 (move 历史)
     myStones = arr.map((x, i) => ({r: x.r, c: x.c, v: x.v, n: i + 1})); redoStack = [];
+    snapPosition();
     const nb = myStones.filter(s => s.v === 1).length;
     setColor(nb === myStones.length - nb ? 1 : -1);
     drawSetupBoard();
@@ -1449,6 +1463,7 @@ async function loadPosition() {
   const p = positionsCache[idx];
   if (!p) return;
     myStones = p.stones.map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1})); redoStack = [];
+  snapPosition();
   document.getElementById('posName').value = p.name || '';
   // 🎯 编辑回填 (2026-08-26): 已有 answer/score → 输入框, 可补打分/选点后保存覆盖
   document.getElementById('ansInput').value = (p.answer || []).map(a => fmtCoord(a.r, a.c)).join(', ');
