@@ -50,125 +50,129 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
 <!-- 摆谱板块 -->
 <div class="sec" style="border-color:#7c3aed">
 <div class="sec-title">🎨 摆谱: 自己摆局面 → 选权重 → 开始模拟</div>
-<div style="display:flex;gap:18px;flex-wrap:wrap">
-  <div>
-    <canvas id="setupCanvas" width="380" height="380" style="border:1px solid #334155;cursor:pointer;display:block;align-self:flex-start"></canvas>
+<div style="display:grid;grid-template-columns:380px minmax(0,1fr);gap:14px;align-items:stretch">
+
+  <!-- 左列: 棋盘 + 落子次序 + 候选点 -->
+  <div style="min-width:0">
+    <canvas id="setupCanvas" width="380" height="380" style="border:1px solid #334155;cursor:pointer;display:block"></canvas>
     <div style="font-size:11px;color:#64748b;margin-top:4px">点击棋盘放子 · 数字=落子顺序 · 当前: <b id="curColorLabel" style="color:#fbbf24">黑</b></div>
-    <!-- 🎯 候选点速览 (2026-09-13 用户要求): 摆谱棋盘正下方的空白区直接列出 MCTS 选点结果,
-         摆好局面跑完模拟无需下滑就能看到候选点 (原在「🎯 最终」板块的同一份列表已移到这里, 不重复展示) -->
+    <div style="border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a">
+    <div id="setupInfo" style="font-size:11px;color:#94a3b8">尚未摆子 · 将分析"轮到谁走"的局面</div>
+    <div style="font-size:11px;color:#94a3b8;margin:4px 0 2px">📜 落子次序 <span style="color:#64748b;font-size:10px">(回退/清空自动刷新)</span></div>
+    <div id="setupHistory" style="max-height:120px;overflow-y:auto;font-size:11px;color:#e2e8f0;border:1px solid #334155;border-radius:5px;padding:4px 6px;background:#0b1220;line-height:1.45"></div>
+    </div>
     <div id="candQuick" style="display:none;margin-top:8px;border:1px solid #334155;border-radius:8px;padding:8px;background:#0f172a;max-width:380px">
-      <div style="font-size:11px;color:#94a3b8;margin-bottom:5px">🎯 候选点 (按访问次数) <span id="candQuickMeta" style="color:#64748b"></span></div>
-      <!-- 🌡 温度采样 (2026-09-13 用户要求): 调 τ 看实际对弈里温度怎么改选点 —— 纯前端, 不动搜索 -->
-      <div id="tempPanel" style="display:none;margin:0 0 6px;padding:5px 6px;border:1px dashed #475569;border-radius:6px;background:#0b1220">
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px">
-          <span style="color:#94a3b8">🌡 τ=<b id="tempShow" style="color:#fbbf24">—</b></span>
-          <span id="tempEntropy" style="color:#64748b"></span>
-          <button onclick="sampleMove(1)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="按当前 τ 的分布采样一次落子(等于实际对弈做到这一步时的那一手)">🎲 采样 1 次</button>
-          <button onclick="sampleMove(200)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="采样 200 次看这个 τ 下各候选点被选中的频率(温度对选点的统计影响)">🎲 ×200</button>
-          <button onclick="clearSamples()" style="background:#1e293b;color:#64748b;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">清采样</button>
-          <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="把热力图换成 τ 调整后的分布(看点会不会因为温度变得'可选')"><input type="checkbox" id="tempHeat" onchange="drawTempHeat()"> 热力图按τ</label>
-        </div>
-        <div id="sampleOut" style="font-size:11px;color:#e2e8f0;margin-top:4px;line-height:1.6"></div>
-      </div>
-      <div id="topList" style="max-height:205px;overflow-y:auto;padding-right:2px"></div>
-      <div id="bestBox" style="font-size:12px;margin-top:6px"></div>
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:5px">🎯 候选点 (按访问次数) <span id="candQuickMeta" style="color:#64748b"></span></div>
+    <!-- 🌡 温度采样 (2026-09-13 用户要求): 调 τ 看实际对弈里温度怎么改选点 —— 纯前端, 不动搜索 -->
+    <div id="tempPanel" style="display:none;margin:0 0 6px;padding:5px 6px;border:1px dashed #475569;border-radius:6px;background:#0b1220">
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px">
+    <span style="color:#94a3b8">🌡 τ=<b id="tempShow" style="color:#fbbf24">—</b></span>
+    <span id="tempEntropy" style="color:#64748b"></span>
+    <button onclick="sampleMove(1)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="按当前 τ 的分布采样一次落子(等于实际对弈做到这一步时的那一手)">🎲 采样 1 次</button>
+    <button onclick="sampleMove(200)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="采样 200 次看这个 τ 下各候选点被选中的频率(温度对选点的统计影响)">🎲 ×200</button>
+    <button onclick="clearSamples()" style="background:#1e293b;color:#64748b;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">清采样</button>
+    <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="把热力图换成 τ 调整后的分布(看点会不会因为温度变得'可选')"><input type="checkbox" id="tempHeat" onchange="drawTempHeat()"> 热力图按τ</label>
+    </div>
+    <div id="sampleOut" style="font-size:11px;color:#e2e8f0;margin-top:4px;line-height:1.6"></div>
+    </div>
+    <div id="topList" style="max-height:205px;overflow-y:auto;padding-right:2px"></div>
+    <div id="bestBox" style="font-size:12px;margin-top:6px"></div>
     </div>
   </div>
-  <div style="flex:1;min-width:260px">
-    <div style="margin:4px 0"><label style="font-size:12px">落子颜色:
-      <button onclick="setColor(1)" id="btnBlack" style="background:#111;color:#fff;border:2px solid #fbbf24;border-radius:6px;padding:5px 14px;cursor:pointer">● 黑</button>
-      <button onclick="setColor(-1)" id="btnWhite" style="background:#f8fafc;color:#111;border:2px solid #64748b;border-radius:6px;padding:5px 14px;cursor:pointer">○ 白</button>
-      <label style="font-size:11px;margin-left:8px;color:#94a3b8"><input type="checkbox" id="autoAlt" checked onchange="toggleAuto()"> 自动轮换黑白</label>
-    </label></div>
-    <div style="margin:4px 0">
-      <button onclick="undoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:6px;padding:5px 16px;cursor:pointer">↩ 回退</button>
-      <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:6px;padding:5px 16px;cursor:pointer">↪ 前进</button>
-      <button onclick="clearStones()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:6px;padding:5px 14px;cursor:pointer">🗑 清空</button>
+
+  <!-- 右列: 控制条 / (MCTS参数+局面 | 主变构想图) -->
+  <div style="display:flex;flex-direction:column;gap:8px;min-width:0">
+    <div style="border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a">
+    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:11px">
+    <button onclick="setColor(1)" id="btnBlack" style="background:#111;color:#fff;border:2px solid #fbbf24;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">● 黑</button>
+    <button onclick="setColor(-1)" id="btnWhite" style="background:#f8fafc;color:#111;border:2px solid #64748b;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">○ 白</button>
+    <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" id="autoAlt" checked onchange="toggleAuto()"> 自动轮换</label>
+    <span style="flex:1"></span>
+    <button onclick="undoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">↩ 回退</button>
+    <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">↪ 前进</button>
+    <button onclick="clearStones()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">🗑</button>
     </div>
-    <div style="margin:4px 0"><label style="font-size:12px">权重:
-      <select id="weightVer" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;max-width:80px"></select>
-      <select id="weightSelect" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;max-width:150px"></select>
-    </label></div>
-    <div style="margin:4px 0"><label style="font-size:12px">模拟次数:
-      <input id="simInput" type="number" value="40" min="5" max="5000" step="5"
-        style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:4px 8px;width:80px">
-    </label></div>
-    <div style="margin:8px 0">
-      <button onclick="load()" style="background:#7c3aed;color:#fff;border:none;border-radius:8px;padding:8px 22px;font-size:14px;cursor:pointer">▶ 开始搜索模拟</button>
-      <button onclick="useGameBoard()" style="background:#1e293b;color:#7dd3fc;border:1px solid #475569;border-radius:8px;padding:8px 14px;cursor:pointer;margin-left:8px">📋 取当前对弈局面</button>
+    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:11px;margin-top:4px">
+    <span style="color:#94a3b8">权重</span>
+    <select id="weightVer" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:2px 4px;font-size:11px;max-width:86px"></select>
+    <select id="weightSelect" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:2px 4px;font-size:11px;max-width:150px"></select>
+    <span style="color:#94a3b8;margin-left:4px">模拟</span>
+    <input id="simInput" type="number" value="40" min="5" max="5000" step="5" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:2px 4px;width:56px;font-size:11px">
     </div>
-    <div style="margin:6px 0;display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap">
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex:1;min-width:240px">
-        <input id="posName" placeholder="局面名称" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;width:90px">
-        <input id="ansInput" placeholder="🎯推荐选点 F8,J10" title="出题: 你认为该局面正确的选点(逗号分隔, 按优先级)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:6px;padding:5px 8px;width:140px">
-        <input id="scoreInput" placeholder="🎯评分 0.8" title="当前玩家视角胜率(-1~1), 用于将来测value准确率" style="background:#1e293b;color:#34d399;border:1px solid #059669;border-radius:6px;padding:5px 8px;width:80px" type="number" min="-1" max="1" step="0.05">
-        <button onclick="savePosition()" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:6px;padding:5px 10px;cursor:pointer">💾 保存</button>
-        <select id="posSelect" onmousedown="this.value=''" onchange="loadPosition()" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;max-width:130px"></select>
-        <button onclick="loadPosition()" style="background:#1e293b;color:#fbbf24;border:1px solid #475569;border-radius:6px;padding:5px 10px;cursor:pointer">📥 加载</button>
-        <button onclick="deletePosition()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:6px;padding:5px 10px;cursor:pointer">🗑</button>
-        <span id="posCount" style="font-size:11px;color:#64748b"></span>
+    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:5px">
+    <button onclick="load()" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:4px 14px;font-size:12px;cursor:pointer">▶ 开始搜索模拟</button>
+    <button onclick="useGameBoard()" style="background:#1e293b;color:#7dd3fc;border:1px solid #475569;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">📋 取当前对弈局面</button>
+    </div>
+    </div>
+    <div style="display:flex;gap:8px;flex:1;min-height:0;align-items:stretch">
+      <div style="flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:8px">
+        <div style="border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a">
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px">⚙️ MCTS 参数 <span style="color:#64748b;font-size:10px">改后重跑模拟</span></div>
+        <div style="display:flex;gap:4px 6px;flex-wrap:wrap;align-items:center">
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px">c_init<span title="UCB 探索常数基: 系数 = (c_init + ln((1+访问数)/c_base)) × √访问数/(1+本点访问数)。越大越鼓励探索访问少的点" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
+        <input id="pCinit" type="number" step="0.05" style="width:52px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px">c_base<span title="探索常数缩放基数: 分母基数。某个点访问次数远超 c_base 后探索系数迅速衰减 → 后期更偏向利用(Q 高者胜)" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
+        <input id="pCbase" type="number" step="100" style="width:64px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px">噪声<span title="prior_exploration_fraction: 先验 = (1-占比)×网络policy + 占比×Dirichlet噪声。0=纯网络先验(每次选点只看棋力), 1=纯噪声(完全随机探索)" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
+        <input id="pPexp" type="number" step="0.05" min="0" max="1" style="width:44px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px">α<span title="噪声强度: 越小噪声越尖峰集中(偏向少数点=更随机冒险), 越大越均匀。训练用 0.03, 想观察纯网络行为可设噪声占比=0" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
+        <input id="pAlpha" type="number" step="0.01" min="0" style="width:44px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        <label style="font-size:10px;color:#fbbf24;display:flex;align-items:center;gap:2px">τ<span title="温度采样: 落子从 visit 分布按 p ∝ prob^(1/τ) 采样(与训练 decide() 完全同口径)。τ→0 = 贪心(argmax); τ=1 = 按访问比例采样" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
+        <input id="pTemp" type="number" step="0.05" min="0" max="3" oninput="setTemp(this.value)" style="width:44px;background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        </div>
+        <div style="display:flex;gap:4px;margin-top:4px;align-items:center;flex-wrap:wrap">
+        <input id="pTempRange" type="range" min="0" max="2" step="0.01" value="1" oninput="setTemp(this.value)"
+        style="flex:1;min-width:80px;accent-color:#f59e0b;height:12px" title="拖动即时看温度对选点的影响 (纯前端, 不重跑搜索)">
+        <button onclick="setTemp(0)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer" title="τ≤0.01 = 贪心(argmax), 等于训练终局段行为">贪</button>
+        <button onclick="setTemp(1)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer" title="τ=1 按访问比例采样(训练开局段)">1</button>
+        <button onclick="setTemp(0.25)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer">.25</button>
+        <button onclick="setTemp(0.15)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer" title="0.15 = 训练中盘平台值(v36 调度 step≥8)">.15</button>
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px;cursor:pointer" title="勾选后 τ 自动跟随训练调度: step0-3: 1.0→0.6, step4-7: 0.6→0.15, step≥8: 0.15 平台(按摆谱手数)"><input type="checkbox" id="tempFollow" checked onchange="onTempFollow()"> 调度</label>
+        <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px;cursor:pointer" title="uctie (2026-12-19 训练代码同款): UCB 打平时按 prior(policy) 取最大，而不是 nanargmax 取索引 0 (=A15 角落)。关掉=旧行为(平局取索引0)。改后需重跑模拟"><input type="checkbox" id="pUctie" checked> uctie</label>
+        </div>
+        <div id="tempHint" style="font-size:10px;color:#64748b;margin-top:2px"></div>
+        <div style="display:flex;gap:4px;margin-top:4px;align-items:center;flex-wrap:wrap">
+        <input id="cfgName" placeholder="配置名" style="flex:1;min-width:46px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px">
+        <button onclick="saveCfg()" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:4px;padding:1px 6px;font-size:10px;cursor:pointer">💾存</button>
+        <select id="cfgSelect" onmousedown="this.value=''" onchange="loadCfg()" style="flex:1;min-width:50px;max-width:96px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:4px;padding:1px 4px;font-size:10px"></select>
+        <button onclick="loadCfg()" style="background:#1e293b;color:#fbbf24;border:1px solid #475569;border-radius:4px;padding:1px 6px;font-size:10px;cursor:pointer">📥</button>
+        <button onclick="deleteCfg()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:4px;padding:1px 6px;font-size:10px;cursor:pointer">🗑</button>
+        <button onclick="setParams(MCTS_DEFAULTS)" title="恢复训练配方默认值 (1.25 / 19652 / 0.25 / 0.03)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 6px;font-size:10px;cursor:pointer">↺</button>
+        </div>
+        </div>
+        <div style="border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a">
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:4px">💾 局面 <span style="color:#64748b;font-size:10px">保存 / 加载 / 出题</span></div>
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:11px">
+        <input id="posName" placeholder="名称" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:2px 5px;width:80px;font-size:11px">
+        <input id="ansInput" placeholder="推荐点" title="出题: 你认为该局面正确的选点(逗号分隔, 按优先级)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:2px 5px;width:74px;font-size:11px">
+        <input id="scoreInput" placeholder="评分" title="当前玩家视角胜率(-1~1), 用于将来测value准确率" style="background:#1e293b;color:#34d399;border:1px solid #059669;border-radius:5px;padding:2px 5px;width:50px;font-size:11px" type="number" min="-1" max="1" step="0.05">
+        <button onclick="savePosition()" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">💾 保存</button>
+        </div>
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:4px;font-size:11px">
+        <select id="posSelect" onmousedown="this.value=''" onchange="loadPosition()" style="flex:1;min-width:90px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:2px 4px;font-size:11px"></select>
+        <button onclick="loadPosition()" style="background:#1e293b;color:#fbbf24;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">📥 加载</button>
+        <button onclick="deletePosition()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">🗑</button>
+        <span id="posCount" style="font-size:10px;color:#64748b"></span>
+        </div>
+        </div>
       </div>
-      <div style="flex:1;min-width:250px;border:1px solid #334155;border-radius:8px;padding:8px;background:#0f172a">
-        <div style="font-size:12px;color:#94a3b8;margin-bottom:6px">⚙️ MCTS 参数 <span style="color:#64748b">(改后按新参数跑模拟)</span></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 8px">
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px">c_init<span title="UCB 探索常数基: 系数 = (c_init + ln((1+访问数)/c_base)) × √访问数/(1+本点访问数)。越大越鼓励探索访问少的点" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
-            <input id="pCinit" type="number" step="0.05" style="flex:1;min-width:0;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px"></label>
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px">c_base<span title="探索常数缩放基数: 分母基数。某个点访问次数远超 c_base 后探索系数迅速衰减 → 后期更偏向利用(Q 高者胜)" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
-            <input id="pCbase" type="number" step="100" style="flex:1;min-width:0;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px"></label>
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px">噪声占比<span title="prior_exploration_fraction: 先验 = (1-占比)×网络policy + 占比×Dirichlet噪声。0=纯网络先验(每次选点只看棋力), 1=纯噪声(完全随机探索)" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
-            <input id="pPexp" type="number" step="0.05" min="0" max="1" style="flex:1;min-width:0;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px"></label>
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px">Dirichlet α<span title="噪声强度: 越小噪声越尖峰集中(偏向少数点=更随机冒险), 越大越均匀。训练用 0.03, 想观察纯网络行为可设噪声占比=0" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
-            <input id="pAlpha" type="number" step="0.01" min="0" style="flex:1;min-width:0;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px"></label>
-          <label style="font-size:11px;color:#fbbf24;display:flex;align-items:center;gap:3px">温度 τ<span title="温度采样: 落子从 visit 分布按 p ∝ prob^(1/τ) 采样(与训练 decide() 完全同口径)。τ→0 = 贪心(argmax, τ≤0.01 直接走 argmax); τ=1 = 按访问比例采样; τ>1 = 更平(更随机)。⚠️ 温度不改搜索, 只改'从搜索分布里挑哪一步' → 改完立即生效, 不用重跑模拟" style="color:#64748b;cursor:help;font-size:10px;border:1px solid #475569;border-radius:50%;width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">?</span>
-            <input id="pTemp" type="number" step="0.05" min="0" max="3" oninput="setTemp(this.value)" style="flex:1;min-width:0;background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:3px 6px;font-size:11px"></label>
-        </div>
-        <div style="display:flex;gap:5px;margin-top:5px;align-items:center;flex-wrap:wrap">
-          <input id="pTempRange" type="range" min="0" max="2" step="0.01" value="1" oninput="setTemp(this.value)"
-                 style="flex:1;min-width:100px;accent-color:#f59e0b" title="拖动即时看温度对选点的影响 (纯前端, 不重跑搜索)">
-          <button onclick="setTemp(0)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer" title="τ≤0.01 = 贪心(argmax), 等于训练终局段行为">贪心</button>
-          <button onclick="setTemp(1)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer" title="τ=1 按访问比例采样(训练开局段)">1.0</button>
-          <button onclick="setTemp(0.25)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer">0.25</button>
-          <button onclick="setTemp(0.15)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer" title="0.15 = 训练中盘平台值(v36 调度 step≥8)">0.15</button>
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="勾选后 τ 自动跟随 v36 训练调度: step0-3: 1.0→0.6, step4-7: 0.6→0.15, step≥8: 0.15 平台(按摆谱手数)"><input type="checkbox" id="tempFollow" checked onchange="onTempFollow()"> 跟随训练调度</label>
-          <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="uctie (2026-12-19 训练代码同款): UCB 打平时按 prior(policy) 取最大，而不是 nanargmax 取索引 0 (=A15 角落)。关掉=旧行为(平局取索引0)。改后需重跑模拟"><input type="checkbox" id="pUctie" checked> uctie</label>
-        </div>
-        <div id="tempHint" style="font-size:11px;color:#64748b;margin-top:3px"></div>
-        <div style="display:flex;gap:5px;margin-top:6px;align-items:center;flex-wrap:wrap">
-          <input id="cfgName" placeholder="配置名" style="flex:1;min-width:50px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px">
-          <button onclick="saveCfg()" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:5px;padding:3px 8px;font-size:11px;cursor:pointer">💾 存配置</button>
-          <select id="cfgSelect" onmousedown="this.value=''" onchange="loadCfg()" style="flex:1;min-width:60px;max-width:110px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11px"></select>
-          <button onclick="loadCfg()" style="background:#1e293b;color:#fbbf24;border:1px solid #475569;border-radius:5px;padding:3px 8px;font-size:11px;cursor:pointer">📥 加载</button>
-          <button onclick="deleteCfg()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:5px;padding:3px 8px;font-size:11px;cursor:pointer">🗑</button>
-          <button onclick="setParams(MCTS_DEFAULTS)" title="恢复训练配方默认值 (1.25 / 19652 / 0.25 / 0.03)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:3px 8px;font-size:11px;cursor:pointer">↺ 默认</button>
-        </div>
+      <div style="flex:1 1 0;min-width:0;display:flex;flex-direction:column">
+        <div id="pvPanel" style="border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a;display:none;flex:1;overflow-y:auto;font-size:11px;min-height:120px"></div>
       </div>
-    </div>
-    <div id="setupInfo" style="font-size:12px;color:#94a3b8;margin-top:6px">尚未摆子 · 将分析"轮到谁走"的局面</div>
-    <div style="margin-top:10px">
-      <div style="font-size:12px;color:#94a3b8;margin-bottom:4px">📜 落子次序 <span style="color:#64748b">(回退/清空自动刷新)</span></div>
-      <div id="setupHistory" style="max-height:110px;overflow-y:auto;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:6px;background:#0f172a;line-height:1.5"></div>
     </div>
   </div>
+
 </div>
 </div>
 
 <div style="display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap">
   <span id="meta" style="font-size:12px;color:#94a3b8"></span>
 </div>
-<div style="display:flex;gap:10px;align-items:flex-start;margin:8px 0;flex-wrap:wrap">
-  <div id="depthStats" style="flex:1;min-width:300px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none"></div>
-  <div id="routeRank" style="flex:1.3;min-width:340px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none;max-height:420px;overflow-y:auto"></div>
-  <div id="pvPanel" style="flex:1.2;min-width:320px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none;max-height:420px;overflow-y:auto"></div>
-</div>
 
 <div class="sec">
-<div class="sec-title">🔍 点探索查询 (输入坐标 → 该点在 MCTS 搜索中被探索的次数 / 每次路径 / 叶子 value)</div>
-<div style="display:flex;gap:8px;margin-bottom:4px;flex-wrap:wrap;align-items:center">
-  <input id="ptQuery" placeholder="如 F8 / L11>H7>G6 路径" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;width:130px">
-  <button onclick="queryPoint()" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:5px 14px;cursor:pointer">查询</button>
-  <span style="font-size:11px;color:#64748b">格式: 字母=列(A-O)+数字=行(1-15) 如 F8；或 行,列 数字格式。模拟完即可查询</span>
-</div>
-<div id="ptResult" style="font-size:12px;color:#e2e8f0;max-height:480px;overflow:auto"></div>
+<div class="sec-title">📈 count[s].sum() 增长 (模拟次数消耗 → 耗尽时 search 循环结束)</div>
+<div class="progress"><div class="fill" id="progressFill"></div></div>
+<div style="font-size:11px;color:#64748b" id="progressLabel"></div>
 </div>
 
 <div class="sec">
@@ -188,17 +192,12 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <canvas id="polCanvas" width="210" height="210" style="border:1px solid #334155"></canvas>
     <div id="polDev" style="margin-top:6px;font-size:11px;line-height:1.7;color:#94a3b8;max-width:210px"></div>
   </div>
-  <div style="flex:1;min-width:220px;font-size:11px;color:#64748b;line-height:1.8">
-    🎯 候选点 (按访问次数) 列表已移到上方「摆谱棋盘」正下方 —— 摆好局面跑完模拟即可直接看到选点，无需下滑。<br>
-    本板块保留 <b style="color:#94a3b8">访问次数热力图</b>（210×210 全盘分布）与 <b style="color:#94a3b8">模拟轨迹重放</b>。
-  </div>
 </div>
 </div>
 
-<div class="sec">
-<div class="sec-title">📈 count[s].sum() 增长 (模拟次数消耗 → 耗尽时 search 循环结束)</div>
-<div class="progress"><div class="fill" id="progressFill"></div></div>
-<div style="font-size:11px;color:#64748b" id="progressLabel"></div>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:8px 0;flex-wrap:wrap">
+  <div id="depthStats" style="flex:1;min-width:300px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none"></div>
+  <div id="routeRank" style="flex:1.3;min-width:340px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none;max-height:420px;overflow-y:auto"></div>
 </div>
 
 <div class="sec">
@@ -219,6 +218,17 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
   <span style="font-size:11px;color:#64748b" id="simTermStat"></span>
 </div>
 <div id="simList" style="max-height:480px;overflow:auto"></div>
+</div>
+
+
+<div class="sec">
+<div class="sec-title">🔍 点探索查询 (输入坐标 → 该点在 MCTS 搜索中被探索的次数 / 每次路径 / 叶子 value)</div>
+<div style="display:flex;gap:8px;margin-bottom:4px;flex-wrap:wrap;align-items:center">
+  <input id="ptQuery" placeholder="如 F8 / L11>H7>G6 路径" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;border-radius:6px;padding:5px 8px;width:130px">
+  <button onclick="queryPoint()" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:5px 14px;cursor:pointer">查询</button>
+  <span style="font-size:11px;color:#64748b">格式: 字母=列(A-O)+数字=行(1-15) 如 F8；或 行,列 数字格式。模拟完即可查询</span>
+</div>
+<div id="ptResult" style="font-size:12px;color:#e2e8f0;max-height:480px;overflow:auto"></div>
 </div>
 
 
@@ -961,8 +971,18 @@ function clearSamples() {
 // 重绘摆谱棋盘(保留候选点面板) + 分析标注 + 采样标记
 function repaintSetup() {
   drawSetupBoard(true);
+  // ★ 2026-12-25: 选了主变构想图 (PV) 时, 棋盘的其它标注 (MCTS候选圈/★best/采样🎲) 会盖住构想棋子
+  //   → 默认隐藏 (面板里「隐藏其它标注」可关掉, 关掉则照常显示)
+  if (pvHidingMarks()) return;
   drawSetupMarkers();
   drawSampleMarker();
+}
+
+// 是否处于「构想图遮挡其它标注」状态
+function pvHidingMarks() {
+  const cb = document.getElementById('pvHideMarks');
+  const hide = cb ? cb.checked : true;
+  return hide && window._pvActive !== null && window._pvActive !== undefined;
 }
 
 function drawSampleMarker() {
@@ -1252,10 +1272,11 @@ function renderPv(r) {
   if (!panel) return;
   if (!lines.length) { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
+  const _wasHide = document.getElementById('pvHideMarks') ? document.getElementById('pvHideMarks').checked : true;
   const lens = [3, 5, 7, 9, 12];
   panel.innerHTML = `
     <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
-      <span style="font-size:12px;color:#7dd3fc;font-weight:bold">🧭 主变构想图 (PV)</span>
+      <span style="font-size:12px;color:#7dd3fc;font-weight:bold">🧭 主变构想图 (PV)</span><label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="勾选: 选中某条PV路径时, 棋盘上的 MCTS候选圈/★best/采样🎲 等标注自动隐藏, 只留构想棋子; 取消勾选则标注照常显示"><input type="checkbox" id="pvHideMarks" checked onchange="onPvHideMarks()"> 隐藏标注</label>
       <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer;margin-left:auto" title="勾选后点下方路径→该路径按手序落入棋盘; 取消勾选/再点同一行→恢复原棋盘"><input type="checkbox" id="pvToggle" checked onchange="onPvToggle()"> 显示构想图</label>
     </div>
     <div style="font-size:10px;color:#64748b;margin-bottom:3px">根首手访问数 top${lines.length} · 每层取访问最多 · 点一行看该路径</div>
@@ -1263,10 +1284,14 @@ function renderPv(r) {
       ${lens.map(L => `<button onclick="setPvLen(${L})" id="pvLen${L}" style="flex:1;background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 0;font-size:10px;cursor:pointer">${L}步</button>`).join('')}
     </div>
     <div id="pvList"></div>`;
+  const _cbHide = document.getElementById('pvHideMarks');
+  if (_cbHide) _cbHide.checked = _wasHide;
   renderPvList();
 }
 
 function setPvLen(L) { window._pvLen = L; renderPvList(); repaintSetup(); }
+
+function onPvHideMarks() { renderPvList(); repaintSetup(); }
 
 function onPvToggle() {
   const cb = document.getElementById('pvToggle');
