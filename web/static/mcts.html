@@ -88,8 +88,6 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <button onclick="setColor(-1)" id="btnWhite" style="background:#f8fafc;color:#111;border:2px solid #64748b;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">○ 白</button>
     <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer"><input type="checkbox" id="autoAlt" checked onchange="toggleAuto()"> 自动轮换</label>
     <span style="flex:1"></span>
-    <button onclick="undoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">↩ 回退</button>
-    <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">↪ 前进</button>
     <button onclick="clearStones()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer">🗑</button>
     </div>
     <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:11px;margin-top:4px">
@@ -102,6 +100,9 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:5px">
     <button onclick="load()" style="background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:4px 14px;font-size:12px;cursor:pointer">▶ 开始搜索模拟</button>
     <button onclick="useGameBoard()" style="background:#1e293b;color:#7dd3fc;border:1px solid #475569;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">📋 取当前对弈局面</button>
+    <span style="flex:1"></span>
+    <button onclick="undoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↩ 回退</button>
+    <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↪ 前进</button>
     </div>
     </div>
     <div style="display:flex;gap:8px;flex:1;min-height:0;align-items:stretch">
