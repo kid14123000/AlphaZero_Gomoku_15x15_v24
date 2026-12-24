@@ -2570,6 +2570,58 @@ def api_mcts_viz():
                 }
         except Exception as _e:
             print(f'[mcts-viz policy] {_e}')
+        # ── ★ 2026-12-24 主变 PV 构想图: 从根按访问数贪心走一遍 (每条线=根第1手 + 后续每层访问最多)
+        pv_lines = []
+        try:
+            def _top_edge(cntv_arr, k):
+                flat = np.asarray(cntv_arr, dtype=np.float64).ravel()
+                if flat.size == 0 or flat.max() <= 0:
+                    return []
+                order = np.argsort(flat)[::-1][:k]
+                return [(int(j), float(flat[j])) for j in order if flat[j] > 0]
+
+            _root_edges = _top_edge(cntv, 6)
+            PV_MAXLEN = 12
+            for j0, v0 in _root_edges:
+                moves = []
+                nvisits = []
+                cur_board = canonical
+                cur_idx = j0
+                cur_vis = v0
+                for step in range(PV_MAXLEN):
+                    loc = (cur_idx // 15, cur_idx % 15)
+                    moves.append([int(loc[0]), int(loc[1])])
+                    nvisits.append(int(cur_vis))
+                    try:
+                        (nb, np_), _, _, _ = t_agent.env.next_step((cur_board, BLACK), np.array(loc))
+                    except Exception:
+                        break
+                    nxt = np_ * nb
+                    sn = nxt.tobytes()
+                    cn = t_agent.count.get(sn)
+                    vn = t_agent.valid.get(sn)
+                    if cn is None or vn is None:
+                        break
+                    cnv = cn * vn
+                    edges = _top_edge(cnv, 1)
+                    if not edges:
+                        break
+                    cur_idx, cur_vis = edges[0]
+                    cur_board = nxt
+                if moves:
+                    q0 = None
+                    try:
+                        qm = t_agent.q.get(s)
+                        if qm is not None:
+                            q0 = round(float(qm[moves[0][0], moves[0][1]]), 4)
+                    except Exception:
+                        q0 = None
+                    pv_lines.append({'moves': moves, 'visits': nvisits,
+                                     'root_visits': int(v0), 'q0': q0})
+            pv_lines.sort(key=lambda x: -x['root_visits'])
+        except Exception as _e:
+            print(f'[mcts-viz pv] {_e}')
+            pv_lines = []
         return jsonify({'ok': True, 'sim_count': sim, 'player': int(player),
                         'steps': steps, 'truncated': False,
                         'depth_hist': [{'depth': k, 'count': v} for k, v in sorted(depth_hist.items(), reverse=True)],
@@ -2580,6 +2632,7 @@ def api_mcts_viz():
                         'prob_norm': prob_norm,      # 归一化后的 MCTS 概率(与 policy 同口径, 供偏离计算)
                         'pol_dev': pol_dev,
                         'route_rank': route_rank,
+                        'pv_lines': pv_lines,        # ★ 主变 PV 构想图 (每条=根首手+每层访问最多)
                         'top': top, 'best': best, 'stones': stones})
     except Exception as e:
         print(f'[mcts-viz] {e}')

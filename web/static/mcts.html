@@ -158,6 +158,7 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
 <div style="display:flex;gap:10px;align-items:flex-start;margin:8px 0;flex-wrap:wrap">
   <div id="depthStats" style="flex:1;min-width:300px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none"></div>
   <div id="routeRank" style="flex:1.3;min-width:340px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none;max-height:420px;overflow-y:auto"></div>
+  <div id="pvPanel" style="flex:1.2;min-width:320px;font-size:12px;color:#e2e8f0;border:1px solid #334155;border-radius:8px;background:#0f172a;padding:8px 10px;display:none;max-height:420px;overflow-y:auto"></div>
 </div>
 
 <div class="sec">
@@ -240,6 +241,10 @@ function drawSetupBoard(keepCand) {
   if (!keepCand) {
     if (_cqHide) _cqHide.style.display = 'none';
     SAMPLE_TALLY = {}; LAST_SAMPLE = null;   // 局面变了 → 温度采样统计作废
+    // ★ 2026-12-24: 局面真的变了 → 构想图作废 (隐藏面板 + 清叠层)
+    window._pvData = null; window._pvActive = null;
+    const _pvp = document.getElementById('pvPanel');
+    if (_pvp) _pvp.style.display = 'none';
   } else if (_cqHide && (window._top || []).length) {
     _cqHide.style.display = 'block';
   }
@@ -289,6 +294,7 @@ function drawSetupBoard(keepCand) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(s.n, x, y + 0.5);
   }
+  drawPvStones(ctx);   // ★ 2026-12-24: 主变 PV 构想图叠层 (不改 myStones)
   const nb = myStones.filter(s => s.v === 1).length;
   const nw = myStones.length - nb;
   const toMove = nb === nw ? '黑' : '白';
@@ -1214,6 +1220,9 @@ async function load() {
   renderPolDev(r.pol_dev, r.policy, r.prob_norm || r.prob);
   // 摆谱大棋盘上也叠加 AI 决策标注 (best 金色★ + TOP6 排名圈深→浅)
   drawSetupMarkers();
+  // ★ 2026-12-24: 主变 PV 构想图 (面板 + 棋盘叠层)
+  renderPv(r);
+  repaintSetup();
   // 2026-09-13: 候选点列表渲染在摆谱棋盘下方 (#topList/#bestBox 已移到 candQuick 面板内)
   const _cq = document.getElementById('candQuick');
   if (_cq) _cq.style.display = 'block';
@@ -1227,6 +1236,108 @@ async function load() {
   updateTempHint();
   drawTempHeat();
   renderTopList();
+}
+
+// ── 主变 PV 构想图 (2026-12-24) ───────────────────────────────────────
+//   数据 = 后端 pv_lines: 根候选首手 (按根访问数 top6) + 每层访问最多的那手, 最长 12 步
+//   交互: 勾「显示构想图」→ 点一行 → 该路径按手序落在棋盘上 (不改 myStones);
+//         再点同一行 / 取消勾选 / 改局面 → 立即恢复原棋盘
+window._pvData = null; window._pvActive = null; window._pvLen = 7;
+
+function renderPv(r) {
+  const panel = document.getElementById('pvPanel');
+  const lines = (r && r.pv_lines) || [];
+  window._pvData = {lines};
+  window._pvActive = null;
+  if (!panel) return;
+  if (!lines.length) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+  const lens = [3, 5, 7, 9, 12];
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
+      <span style="font-size:12px;color:#7dd3fc;font-weight:bold">🧭 主变构想图 (PV)</span>
+      <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer;margin-left:auto" title="勾选后点下方路径→该路径按手序落入棋盘; 取消勾选/再点同一行→恢复原棋盘"><input type="checkbox" id="pvToggle" checked onchange="onPvToggle()"> 显示构想图</label>
+    </div>
+    <div style="font-size:10px;color:#64748b;margin-bottom:3px">根首手访问数 top${lines.length} · 每层取访问最多 · 点一行看该路径</div>
+    <div style="display:flex;gap:4px;margin-bottom:4px">
+      ${lens.map(L => `<button onclick="setPvLen(${L})" id="pvLen${L}" style="flex:1;background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 0;font-size:10px;cursor:pointer">${L}步</button>`).join('')}
+    </div>
+    <div id="pvList"></div>`;
+  renderPvList();
+}
+
+function setPvLen(L) { window._pvLen = L; renderPvList(); repaintSetup(); }
+
+function onPvToggle() {
+  const cb = document.getElementById('pvToggle');
+  if (!cb || !cb.checked) window._pvActive = null;
+  renderPvList(); repaintSetup();
+}
+
+function renderPvList() {
+  const el = document.getElementById('pvList');
+  const d = window._pvData;
+  if (!el || !d) return;
+  const L = window._pvLen;
+  [3, 5, 7, 9, 12].forEach(v => { const b = document.getElementById('pvLen' + v);
+    if (b) { b.style.background = v === L ? '#1d4ed8' : '#1e293b'; b.style.color = v === L ? '#fff' : '#94a3b8'; } });
+  const cb = document.getElementById('pvToggle');
+  const on = cb ? cb.checked : true;
+  const rows = d.lines.map((line, i) => {
+    const mv = line.moves.slice(0, L);
+    const chain = mv.map(([r, c]) => fmtCoord(r, c)).join(' → ');
+    const vis = line.visits.slice(0, L);
+    const act = on && window._pvActive === i;
+    return `<div onclick="pvPick(${i})" title="${chain}"
+       style="display:flex;gap:5px;align-items:center;padding:2px 3px;border-radius:4px;cursor:${on ? 'pointer' : 'default'};opacity:${on ? 1 : 0.4};background:${act ? '#1d4ed8' : 'transparent'};border:1px solid ${act ? '#3b82f6' : 'transparent'}">
+      <span style="min-width:14px;color:#475569;font-size:10px">${i + 1}.</span>
+      <span style="flex:1;color:${act ? '#fff' : '#7dd3fc'};font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${chain}${line.moves.length < L ? ' …' : ''}</span>
+      <span style="font-size:10px;color:#fbbf24;white-space:nowrap;min-width:46px;text-align:right">根${line.root_visits}次</span>
+    </div>
+    <div style="font-size:9px;color:#64748b;padding:0 0 2px 19px">沿途访问: ${vis.join(' → ')}</div>`;
+  }).join('');
+  el.innerHTML = rows + (on && window._pvActive === null
+    ? `<div style="font-size:10px;color:#64748b;margin-top:3px">↑ 点任意一行 → 棋盘显示该主变构想图 (数字=继续手序, 青圈=构想)</div>` : '');
+}
+
+function pvPick(i) {
+  const cb = document.getElementById('pvToggle');
+  if (cb && !cb.checked) return;
+  window._pvActive = (window._pvActive === i) ? null : i;
+  renderPvList();
+  repaintSetup();
+}
+
+// 棋盘叠层: 把当前选中 PV 路径画成黑白带手序的棋子 (青圈标记=构想, 非真实落子)
+function drawPvStones(ctx) {
+  const cb = document.getElementById('pvToggle');
+  const d = window._pvData;
+  if (!d || window._pvActive === null || (cb && !cb.checked)) return;
+  const line = d.lines[window._pvActive];
+  if (!line) return;
+  const L = window._pvLen;
+  const mv = line.moves.slice(0, L);
+  const nb0 = myStones.filter(s => s.v === 1).length;
+  const nw0 = myStones.length - nb0;
+  let color = (nb0 === nw0) ? 1 : -1;
+  const baseN = myStones.length;
+  mv.forEach(([r, c], k) => {
+    const x = SP + c * SC, y = SP + r * SC, rad = SC * 0.43;
+    const isB = color === 1; color = -color;
+    const num = baseN + k + 1;
+    ctx.beginPath(); ctx.arc(x + 2, y + 2, rad, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fill();
+    const g = ctx.createRadialGradient(x - rad * .3, y - rad * .3, rad * .1, x, y, rad);
+    if (isB) { g.addColorStop(0, '#666'); g.addColorStop(.6, '#222'); g.addColorStop(1, '#000'); }
+    else { g.addColorStop(0, '#fff'); g.addColorStop(.6, '#eee'); g.addColorStop(1, '#bbb'); }
+    ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = g; ctx.fill();
+    ctx.lineWidth = 2.2; ctx.strokeStyle = '#22d3ee'; ctx.stroke();   // 青圈=构想图
+    ctx.fillStyle = isB ? '#ccc' : '#333';
+    ctx.font = `bold ${SC * .32}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(num, x, y + 0.5);
+  });
 }
 
 // ── 路线词频聚类渲染 (滑杆/快捷按钮调用, 纯前端无请求) ──
