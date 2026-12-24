@@ -61,23 +61,6 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <div style="font-size:11px;color:#94a3b8;margin:4px 0 2px">📜 落子次序 <span style="color:#64748b;font-size:10px">(回退/清空自动刷新)</span></div>
     <div id="setupHistory" style="max-height:120px;overflow-y:auto;font-size:11px;color:#e2e8f0;border:1px solid #334155;border-radius:5px;padding:4px 6px;background:#0b1220;line-height:1.45"></div>
     </div>
-    <div id="candQuick" style="display:none;margin-top:8px;border:1px solid #334155;border-radius:8px;padding:8px;background:#0f172a;max-width:380px">
-    <div style="font-size:11px;color:#94a3b8;margin-bottom:5px">🎯 候选点 (按访问次数) <span id="candQuickMeta" style="color:#64748b"></span></div>
-    <!-- 🌡 温度采样 (2026-09-13 用户要求): 调 τ 看实际对弈里温度怎么改选点 —— 纯前端, 不动搜索 -->
-    <div id="tempPanel" style="display:none;margin:0 0 6px;padding:5px 6px;border:1px dashed #475569;border-radius:6px;background:#0b1220">
-    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px">
-    <span style="color:#94a3b8">🌡 τ=<b id="tempShow" style="color:#fbbf24">—</b></span>
-    <span id="tempEntropy" style="color:#64748b"></span>
-    <button onclick="sampleMove(1)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="按当前 τ 的分布采样一次落子(等于实际对弈做到这一步时的那一手)">🎲 采样 1 次</button>
-    <button onclick="sampleMove(200)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="采样 200 次看这个 τ 下各候选点被选中的频率(温度对选点的统计影响)">🎲 ×200</button>
-    <button onclick="clearSamples()" style="background:#1e293b;color:#64748b;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">清采样</button>
-    <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="把热力图换成 τ 调整后的分布(看点会不会因为温度变得'可选')"><input type="checkbox" id="tempHeat" onchange="drawTempHeat()"> 热力图按τ</label>
-    </div>
-    <div id="sampleOut" style="font-size:11px;color:#e2e8f0;margin-top:4px;line-height:1.6"></div>
-    </div>
-    <div id="topList" style="max-height:205px;overflow-y:auto;padding-right:2px"></div>
-    <div id="bestBox" style="font-size:12px;margin-top:6px"></div>
-    </div>
   </div>
 
   <!-- 右列: 控制条 / (MCTS参数+局面 | 主变构想图) -->
@@ -155,6 +138,23 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
         <button onclick="deletePosition()" style="background:#1e293b;color:#f87171;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">🗑</button>
         <span id="posCount" style="font-size:10px;color:#64748b"></span>
         </div>
+        </div>
+        <div id="candQuick" style="display:none;margin-top:8px;border:1px solid #334155;border-radius:8px;padding:6px 8px;background:#0f172a">
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:5px">🎯 候选点 (按访问次数) <span id="candQuickMeta" style="color:#64748b"></span></div>
+        <!-- 🌡 温度采样 (2026-09-13 用户要求): 调 τ 看实际对弈里温度怎么改选点 —— 纯前端, 不动搜索 -->
+        <div id="tempPanel" style="display:none;margin:0 0 6px;padding:5px 6px;border:1px dashed #475569;border-radius:6px;background:#0b1220">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11px">
+        <span style="color:#94a3b8">🌡 τ=<b id="tempShow" style="color:#fbbf24">—</b></span>
+        <span id="tempEntropy" style="color:#64748b"></span>
+        <button onclick="sampleMove(1)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="按当前 τ 的分布采样一次落子(等于实际对弈做到这一步时的那一手)">🎲 采样 1 次</button>
+        <button onclick="sampleMove(200)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer" title="采样 200 次看这个 τ 下各候选点被选中的频率(温度对选点的统计影响)">🎲 ×200</button>
+        <button onclick="clearSamples()" style="background:#1e293b;color:#64748b;border:1px solid #475569;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer">清采样</button>
+        <label style="color:#94a3b8;display:flex;align-items:center;gap:3px;cursor:pointer" title="把热力图换成 τ 调整后的分布(看点会不会因为温度变得'可选')"><input type="checkbox" id="tempHeat" onchange="drawTempHeat()"> 热力图按τ</label>
+        </div>
+        <div id="sampleOut" style="font-size:11px;color:#e2e8f0;margin-top:4px;line-height:1.6"></div>
+        </div>
+        <div id="topList" style="max-height:205px;overflow-y:auto;padding-right:2px"></div>
+        <div id="bestBox" style="font-size:12px;margin-top:6px"></div>
         </div>
       </div>
       <div style="flex:1 1 0;min-width:0;display:flex;flex-direction:column">
