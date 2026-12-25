@@ -989,6 +989,8 @@ def _agent_side_wr(agent, board, color, last_move=None):
     口径 (与对弈页黑/白胜率同源, 只是视角参数化):
       · 干净前向 —— 只跑 value 头, 不走 MCTS、不加 Dirichlet 噪声
       · 视角 = color: canonical = color*board, players=color → 输出即"该色占优程度"
+        ⚠️ value 头是【行棋方视角】训练的 → 只有 color == 真正行棋方 时才是诚实的胜率;
+           若要另一色, 别直接传另一色, 应传行棋方再取 100-x (见 _eval_record_wr ★★ 2026-12-26)
       · ★ plane3 = 上一手 (不传 → 与训练输入分布不一致, 实测值差可达 0.26)
       · 返回 0~100 的百分点; 权重缺失/异常返回 None
     """
@@ -3190,6 +3192,8 @@ def _eval_record_wr(q=None):
     ★ 2026-12-19 新增 Q 曲线: q = 我方落子那手的 Q (搜索给出, 我方视角, -1~1)
       → q_wr = (q+1)/2*100 = 该手价值的胜率尺度; Rapfi 步不搜索 → q_wr=None (曲线断开)
       对方胜率一律取 1-我方(=100-x), 不单独算 (零和)
+    ★★ 2026-12-26 修: value 点改为按【真正行棋方】喂网络再换算回我方 (原恒按我方喂 →
+      轮到对方走时是分布外输入, 曲线只剩我方那一步的真值, 中间点全是假尖峰)
     """
     try:
         st = EVAL_STATE
@@ -3201,8 +3205,25 @@ def _eval_record_wr(q=None):
         if not stones:
             return
         color = 1 if st.get('we_black') else -1
-        wr = _agent_side_wr(st.get('agent'), st.get('board'), color,
-                            last_move=_lm_of(stones))
+        # ★★ 2026-12-26 修「value 曲线锯齿」: value 头是【行棋方视角】训练的
+        #   (canonical = 行棋方 × board)。原来恒按我方色喂 → 我方刚落子后轮对方走,
+        #   网络答的却是「假设还是我走」→ 假尖峰 (实测 it544 那局 手35 黑落子:
+        #   恒按黑问 = 99.8, 按真正行棋方(白)问换算成黑胜率 = 1.1)。
+        #   现在: 按真正行棋方 stm 喂, 再换算回我方胜率 (stm==我方 ? v : 100-v)。
+        #   ⚠️ stm 不能用 st['current'] —— 本函数在 `st['current'] = -current` 之前调用
+        #   (api_eval_step:3146 vs :3152), 那时 current 还是刚落子的那一方 → 取反。
+        try:
+            stm = -int(stones[-1][2])            # stones 有序三元组 (r,c,col) → 最后落子色的反面
+        except Exception:
+            stm = int(st.get('current') or color)
+        wr_stm = _agent_side_wr(st.get('agent'), st.get('board'), stm,
+                                last_move=_lm_of(stones))
+        if wr_stm is None:
+            wr = None
+        elif stm == color:
+            wr = wr_stm
+        else:
+            wr = round(100.0 - wr_stm, 1)
         q_wr = None
         if q is not None:
             try:
