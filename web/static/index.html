@@ -239,7 +239,7 @@ window.onload = async () => {
       const vers = [...new Set(window._weights.filter(w => w.version !== 'v16').map(w => w.version))].sort();
       const verSel = document.getElementById(verId);
       verSel.innerHTML = vers.map(v => `<option value="${v}">版本 ${v}</option>`).join('');
-      const defVer = (()=>{{const _pref=[r.active||'v39','v39','v38','v37','v36','v35','v34','v33','v32','v31','v29','v28','v27','v26','v25','v24','v23','v18','v16','v14','v12','v10'];return _pref.find(v=>vers.includes(v))||vers[0];}})();
+      const defVer = (()=>{{const _pref=[r.active_weight_version||'',r.active||'','v24','v24b','v24d','v24c_arc','v39','v38','v37','v35','v34','v33','v32','v31','v29','v28','v27','v26','v25','v23','v18','v16','v14','v12','v10','v36'];return _pref.find(v=>vers.includes(v))||vers[0];}})();
       verSel.value = defVer;
       fillGen(verId, genId);
       verSel.onchange = () => fillGen(verId, genId);

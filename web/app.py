@@ -950,6 +950,15 @@ def compute_value_map():
                 q = -q
             r, c = divmod(idx, bs)
             vmap[r, c] = round(q, 3)
+    # ★★ 2026-12-26: 画热力图这一步会污染【真正决策要用的树】
+    #   (reset_mcts + Dirichlet 噪声写进 policy[s] + 预填 search_sim 次 count)
+    #   → 下一步 ai_move 的 decide 继承噪声先验/预填访问数 ✗
+    #   这里复原: 清树 + 只做 1 次 search 缓存"干净"根先验 (不探索)
+    try:
+        agent.reset_mcts()
+        _agent_search(agent, canonical, player=player, last_move=_last_mv_map)
+    except Exception as _e:
+        print(f'[value-map-restore] {_e}')
     return vmap.tolist()
 
 
@@ -1027,9 +1036,25 @@ def _agent_black_wr(agent, board, last_move=None):
     return _agent_side_wr(agent, board, BLACK, last_move=last_move)
 
 
+def _agent_color_wr(agent, board, color, side_to_move, last_move=None):
+    """【某一色】胜率（百分数）—— 正确口径的包装 ★ 2026-12-26。
+
+    value 头是【行棋方视角】训练的 → 必须先把「行棋方」喂进去，再折算成 color 的胜率:
+        v = _agent_side_wr(agent, board, side_to_move, last_move)
+        color 胜率 = v (color == 行棋方) 或 100 - v (color 是对手)
+    原来对弈页直接 `_agent_side_wr(agent, board, BLACK)` 喂黑视角 →
+    轮白走时是分布外输入（同一类口径 bug，已在测评页修过）。
+    """
+    v = _agent_side_wr(agent, board, side_to_move, last_move=last_move)
+    if v is None:
+        return None
+    return v if side_to_move == color else round(100.0 - v, 1)
+
+
 def record_win_rate():
     """每步后分别用黑/白 agent 的 value 头独立预测黑方、白方胜率，追加到 win_history。
-    两条曲线各自用各自权重评估（黑 agent→黑胜率, 白 agent→白胜率），不强制互补。"""
+    两条曲线各自用各自权重评估（黑 agent→黑胜率, 白 agent→白胜率），不强制互补。
+    ★ 2026-12-26: 视角改为【行棋方】再折算（原恒按黑喂 → 轮白走那半步是分布外输入）"""
     if G['board'] is None or G['over']:
         return
     board = G['board']
@@ -1038,8 +1063,9 @@ def record_win_rate():
     if ba is None and wa is None:
         return
     _lm_cur = _lm_of(G.get('moves') or [])
-    black_wr = _agent_black_wr(ba, board, last_move=_lm_cur) if ba is not None else None
-    white_wr = _agent_black_wr(wa, board, last_move=_lm_cur) if wa is not None else None
+    _stm = int(G.get('current') or BLACK)     # ★ 此刻 G['current'] 已翻面 = 真正该走那方
+    black_wr = _agent_color_wr(ba, board, BLACK, _stm, last_move=_lm_cur) if ba is not None else None
+    white_wr = _agent_color_wr(wa, board, WHITE, _stm, last_move=_lm_cur) if wa is not None else None
     # 缺一方时用另一方补（如白是人类无 agent，白胜率=100-黑）
     if black_wr is None and white_wr is not None:
         black_wr = round(100 - white_wr, 1)

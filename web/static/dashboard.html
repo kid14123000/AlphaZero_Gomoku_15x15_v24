@@ -736,7 +736,7 @@ function fillWtSelect(){
       const vers=[...new Set(_wtWeights.map(w=>w.version))].sort();
       const verSel=document.getElementById('wtVer');
       verSel.innerHTML=vers.map(v=>`<option value="${v}">${v}</option>`).join('');
-      verSel.value=(()=>{const _pref=[d.active||'v39','v39','v38','v37','v36','v35','v34','v33','v32','v31','v29','v28','v27','v26','v18','v16','v14','v12'];
+      verSel.value=(()=>{const _pref=[d.active_weight_version||'',d.active||'','v24','v24b','v24d','v24c_arc','v39','v38','v37','v35','v34','v33','v32','v31','v29','v28','v27','v26','v25','v23','v18','v16','v14','v12','v10','v36'];
         return _pref.find(v=>vers.includes(v))||vers[0];})();
       const itNum=f=>{const m=f.match(/weights_it(\d+)/);return m?parseInt(m[1]):-1;};
       const fillGen=()=>{
