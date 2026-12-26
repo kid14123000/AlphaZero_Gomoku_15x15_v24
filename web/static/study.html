@@ -248,6 +248,7 @@ window.onload = async () => {
     }
   } catch (e) { console.error(e); }
   drawBoard();
+  studyPersistRestore();   // ★ 2026-12-26 恢复上次摆的局面+分析结果
 };
 
 // ── 颜色/视角切换 ──
@@ -566,8 +567,43 @@ function clearBoard() {
   drawBoard();
 }
 
+// ══════════════════════════════════════════════════════════════════
+// ★ 2026-12-26 用户要求: 切页面回来内容不丢 (摆谱页)
+// ══════════════════════════════════════════════════════════════════
+const STUDY_PERSIST_KEY = 'study_persist_v1';
+let _studyPersistReady = false;
+function studyPersistSave() {
+  if (!_studyPersistReady) return;
+  try {
+    localStorage.setItem(STUDY_PERSIST_KEY, JSON.stringify({
+      stones: stones.map(x => ({r: x.r, c: x.c, p: x.p, n: x.n})),
+      viewColor: viewColor,
+      lastAnalysis: lastAnalysis || null,
+    }));
+  } catch (e) { console.warn('[study-persist]', e); }
+}
+function studyPersistRestore() {
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(STUDY_PERSIST_KEY) || 'null'); } catch (e) {}
+  if (!st || !st.stones || !st.stones.length) { _studyPersistReady = true; drawBoard(); return; }
+  stones = st.stones.map((x, i) => ({r: x.r, c: x.c, p: x.p, n: i + 1}));
+  redoStack = [];
+  viewColor = st.viewColor === -1 ? -1 : 1;
+  lastAnalysis = st.lastAnalysis || null;
+  const nb = stones.filter(x => x.p === 1).length;
+  placingColor = (nb === stones.length - nb) ? 1 : -1;
+  setColor(placingColor);
+  document.getElementById('btnBlack').className = viewColor === 1 ? 'active-black' : '';
+  document.getElementById('btnWhite').className = viewColor === -1 ? 'active-white' : '';
+  _studyPersistReady = true;
+  updateUI();
+  drawBoard();
+  if (lastAnalysis) showResults(lastAnalysis);
+}
+
 // ── 更新UI ──
 function updateUI() {
+  studyPersistSave();   // ★ 2026-12-26 存局面 (切页面回来不丢)
   document.getElementById('stoneCount').textContent = '棋子: ' + stones.length;
   document.getElementById('btnUndo').disabled = stones.length === 0;
   document.getElementById('btnThink').disabled = stones.length === 0;
@@ -623,6 +659,7 @@ async function analyze() {
     document.getElementById('btnWhite').className = viewColor === -1 ? 'active-white' : '';
     drawBoard();
     showResults(r);
+    studyPersistSave();     // ★ 2026-12-26 存分析结果
   } catch (e) {
     document.getElementById('studyStatus').textContent = '❌ 网络错误';
   } finally {

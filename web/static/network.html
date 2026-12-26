@@ -246,6 +246,7 @@ function drawBoardCommon(cv) {
   }
 }
 function drawSetupBoard() {
+  netPersistSave(null);   // ★ 2026-12-26 局面改动 → 存局面 (结果已过期)
   const cv = document.getElementById('setupCanvas');
   drawBoardCommon(cv);
   const nb = myStones.filter(s => s.v === 1).length;
@@ -385,7 +386,7 @@ function useGameBoard() {
   });
 }
 function initWeights() {
-  fetch(API + '/api/weights').then(r => r.json()).then(d => {
+  return fetch(API + '/api/weights').then(r => r.json()).then(d => {
     const ws = (d.weights || []).filter(w => w.version !== 'v16');  // v16 是 9×9, 网络页(15×15)不兼容
     window._weights = ws;
     const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
@@ -615,6 +616,44 @@ function renderHeads(heads, layers) {
 }
 
 // ── 主加载 ──
+// ══════════════════════════════════════════════════════════════════
+// ★ 2026-12-26 用户要求: 切页面回来内容不丢 (网络前向页)
+// ══════════════════════════════════════════════════════════════════
+const NET_PERSIST_KEY = 'network_persist_v1';
+let _netPersistReady = false;
+function netPersistSave(r) {
+  if (!_netPersistReady) return;
+  try {
+    localStorage.setItem(NET_PERSIST_KEY, JSON.stringify({
+      stones: myStones.map(s => ({r: s.r, c: s.c, v: s.v, n: s.n})),
+      weight: document.getElementById('weightSelect').value || '',
+      r: r || null,
+    }));
+  } catch (e) { console.warn('[net-persist]', e); }
+}
+function netPersistRestore() {
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(NET_PERSIST_KEY) || 'null'); } catch (e) {}
+  if (!st || !st.stones || !st.stones.length) { _netPersistReady = true; drawSetupBoard(); return; }
+  myStones = st.stones.map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1}));
+  redoStack = [];
+  const nb = myStones.filter(s => s.v === 1).length;
+  setColor(nb === myStones.length - nb ? 1 : -1);
+  if (st.weight) {
+    const ver = String(st.weight).split('|')[0];
+    const verSel = document.getElementById('weightVer');
+    if (verSel && Array.from(verSel.options).some(o => o.value === ver)) {
+      verSel.value = ver;
+      verSel.dispatchEvent(new Event('change'));
+      const ws = document.getElementById('weightSelect');
+      if (ws && Array.from(ws.options).some(o => o.value === st.weight)) ws.value = st.weight;
+    }
+  }
+  _netPersistReady = true;
+  drawSetupBoard();
+  if (st.r) applyResult(st.r, st.weight || '');
+}
+
 async function load() {
   const weight = document.getElementById('weightSelect').value;
   const r = await fetch(API + '/api/network_viz', {method: 'POST',
@@ -624,6 +663,12 @@ async function load() {
     document.getElementById('meta').textContent = '❌ ' + (r.error || '加载失败');
     return;
   }
+  applyResult(r, weight);
+  netPersistSave(r);      // ★ 2026-12-26 存结果 → 切页面回来能恢复
+}
+
+// ★ 2026-12-26: 渲染一次 network_viz 结果 (从 load() 拆出, 供恢复上次结果时调用)
+function applyResult(r, weight) {
   const playerName = r.player === 1 ? '黑' : '白';
   document.getElementById('meta').textContent =
     `🧠 权重: ${weight} · 局面 ${r.stones.length} 子 · 轮到 ${playerName} 走 · 输入=当前玩家视角 canonical`;
@@ -913,7 +958,7 @@ async function runQuiz() {
 document.getElementById('setupCanvas').addEventListener('click', setupClick);
 setColor(1);
 drawSetupBoard();
-initWeights();   // 完成后自动 initWeightViz()
+initWeights().then(netPersistRestore);   // ★ 2026-12-26 权重加载完 → 恢复上次状态
 loadPositionList();
 </script>
 </body>

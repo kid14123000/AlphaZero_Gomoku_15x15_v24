@@ -212,9 +212,53 @@ async function initVersionSelect() {
   } catch (e) {
     console.error('initVersionSelect', e);
   }
-  loadWeights();
+  return loadWeights();
 }
-initVersionSelect();
+initVersionSelect().then(restoreEvalState);   // ★ 2026-12-26 权重加载完 → 恢复上次测评
+
+// ══════════════════════════════════════════════════════════════════
+// ★ 2026-12-26 用户要求: 切页面回来内容不丢
+//   服务端 EVAL_STATE 还在 → 把棋盘/历史/胜率曲线恢复; 还活着就接着轮询 step()
+// ══════════════════════════════════════════════════════════════════
+async function restoreEvalState() {
+  try {
+    const r = await fetch(API + '/api/eval/state').then(d => d.json()).catch(() => null);
+    const st = r && r.state;
+    if (!st || !st.stones || !st.stones.length) return;
+    const cfg = st.config || {};
+    if (cfg.weight) {
+      const ver = String(cfg.weight).split('|')[0];
+      const vs = document.getElementById('verSel');
+      if (vs && Array.from(vs.options).some(o => o.value === ver)) {
+        vs.value = ver; vs.dispatchEvent(new Event('change'));
+        setTimeout(() => {
+          const gs = document.getElementById('genSel');
+          if (gs && Array.from(gs.options).some(o => o.value === cfg.weight)) gs.value = cfg.weight;
+        }, 700);
+      }
+    }
+    if (cfg.sim !== undefined) document.getElementById('simInput').value = cfg.sim;
+    if (cfg.depth !== undefined) document.getElementById('depthSel').value = cfg.depth;
+    if (cfg.we_black !== undefined) document.getElementById('colorSel').value = cfg.we_black ? 'true' : 'false';
+    cfgLine = `⚙️ ${String(cfg.weight || '').replace('|', ' · ')} · sim=${cfg.sim ?? '?'} · Rapfi depth=${cfg.depth ?? '?'} · 我方${cfg.we_black ? '黑' : '白'}`;
+    drawBoard(st.stones, st.stones.length ? st.stones[st.stones.length - 1] : null);
+    drawWrChart(st);
+    document.getElementById('history').innerHTML = '';
+    (st.history || []).forEach(pushHistRow);
+    if (st.active) {
+      finished = false; busy = false;
+      document.getElementById('btnStart').disabled = true;
+      document.getElementById('btnStop').style.display = '';
+      document.getElementById('status').innerHTML = cfgLine + '<br>⏳ 对弈中… (已恢复，接着走)';
+      if (timer) clearInterval(timer);
+      timer = setInterval(step, 1500);
+    } else if (st.winner !== null && st.winner !== undefined) {
+      const weWon = (st.winner === 1) === !!st.we_black;
+      document.getElementById('status').innerHTML = cfgLine + '<br>' +
+        (weWon ? '<span class="win">🏆 我方胜！</span>' : '<span class="lose">💀 Rapfi 胜</span>') + ` · ${st.moves}手`;
+    }
+  } catch (e) { console.warn('[restore-eval]', e); }
+}
 
 // ── 📈 胜率曲线 (Q 胜率 + value 胜率, 我方视角; 对方 = 100 - 我方) ──
 //   数据 = 后端 wr_history:

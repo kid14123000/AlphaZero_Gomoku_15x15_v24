@@ -253,6 +253,7 @@ function drawSetupBoard(keepCand) {
   // keepCand=true: 仅因重绘调用的场合(如重新采样后重画棋盘) → 保留面板
   const _cqHide = document.getElementById('candQuick');
   if (!keepCand) {
+    mctsPersistSave(null);   // ★ 2026-12-26 局面改动 → 存局面, 丢掉已过期的结果
     if (_cqHide) _cqHide.style.display = 'none';
     SAMPLE_TALLY = {}; LAST_SAMPLE = null;   // 局面变了 → 温度采样统计作废
     // ★ 2026-12-24: 局面真的变了 → 构想图作废 (隐藏面板 + 清叠层)
@@ -443,7 +444,7 @@ function useGameBoard() {
 }
 
 function initWeights() {
-  fetch(API + '/api/weights').then(r => r.json()).then(d => {
+  return fetch(API + '/api/weights').then(r => r.json()).then(d => {
     const ws = (d.weights || []).filter(w => w.version !== 'v16');  // v16 是 9×9, 对弈页(15×15)不兼容
     window._weights = ws;
     const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
@@ -1179,6 +1180,56 @@ function deleteCfg() {
   loadCfgList();
 }
 
+// ══════════════════════════════════════════════════════════════════
+// ★ 2026-12-26 用户要求: 切页面回来内容不该被刷掉
+//   持久化 localStorage: 局面 stones / sim / 权重 / MCTS 参数 / 上次结果 r
+//   · 每次 load() 成功 → 存(含 r)
+//   · 棋盘被改动 → 存(只存局面, r 置空: 上次结果已与局面不符)
+//   · 页面打开 → 恢复; 手动刷新 (F5) 也恢复; 想清空 → 「清空」键或换局面
+// ══════════════════════════════════════════════════════════════════
+const MCTS_PERSIST_KEY = 'mcts_persist_v1';
+let _mctsPersistReady = false;   // 恢复完成前禁止写 (避免初始化时把存档覆盖成空)
+
+function mctsPersistSave(r) {
+  if (!_mctsPersistReady) return;
+  try {
+    localStorage.setItem(MCTS_PERSIST_KEY, JSON.stringify({
+      stones: myStones.map(s => ({r: s.r, c: s.c, v: s.v, n: s.n})),
+      sim: parseInt(document.getElementById('simInput').value) || 40,
+      weight: document.getElementById('weightSelect').value || '',
+      params: getParams(),
+      r: r || null,
+    }));
+  } catch (e) { console.warn('[mcts-persist]', e); }
+}
+
+function mctsPersistRestore() {
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(MCTS_PERSIST_KEY) || 'null'); } catch (e) {}
+  if (!st || (!st.stones || !st.stones.length) && !st.r) { _mctsPersistReady = true; load(); return; }
+  myStones = (st.stones || []).map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1}));
+  redoStack = [];
+  snapPosition();
+  const nb = myStones.filter(s => s.v === 1).length;
+  setColor(nb === myStones.length - nb ? 1 : -1);
+  if (st.sim) document.getElementById('simInput').value = st.sim;
+  if (st.params) setParams(st.params);
+  if (st.weight) {
+    const ver = String(st.weight).split('|')[0];
+    const verSel = document.getElementById('weightVer');
+    if (verSel && Array.from(verSel.options).some(o => o.value === ver)) {
+      verSel.value = ver;
+      verSel.dispatchEvent(new Event('change'));
+      const ws = document.getElementById('weightSelect');
+      if (ws && Array.from(ws.options).some(o => o.value === st.weight)) ws.value = st.weight;
+    }
+  }
+  drawSetupBoard();
+  _mctsPersistReady = true;
+  if (st.r) applyResult(st.r, st.weight || '');
+  else document.getElementById('meta').textContent = '↩️ 已恢复上次摆的局面 (还没跑模拟 — 点「开始搜索模拟」)';
+}
+
 async function load() {
   const sim = parseInt(document.getElementById('simInput').value) || 40;
   const weight = document.getElementById('weightSelect').value;
@@ -1191,6 +1242,12 @@ async function load() {
       dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie,
       threads: params.threads, vl: params.vl})}).then(d => d.json());
   if (!r.ok) { document.getElementById('meta').textContent = '❌ ' + (r.error || '失败'); return; }
+  applyResult(r, weight);
+  mctsPersistSave(r);          // ★ 2026-12-26: 存下这次结果 → 切页面回来能恢复
+}
+
+// ★ 2026-12-26: 渲染一次 mcts_viz 结果 (从 load() 里拆出来, 以便"恢复上次结果"调用)
+function applyResult(r, weight) {
   const playerName = r.player === 1 ? '黑' : '白';
   const _ps = r.parallel;
   const _pLabel = (r.threads && r.threads > 1)
@@ -1458,7 +1515,8 @@ function renderNgram(L) {
   body.innerHTML = `<div style="font-size:10px;color:#94a3b8;margin-bottom:2px">${L}步连续片段 top${items.length} · ${multiN}种被重复≥2次 (最高 ${maxC}次)</div>` + rows;
 }
 
-load();
+// ★ 2026-12-26 load() 不再页面一打开就自动跑: 由 initWeights().then(mctsPersistRestore) 决定
+//   (有上次状态 → 恢复; 没有 → 才自动 load() 空盘)
 
 // 保存/加载局面
 // 🎯 出题: 解析推荐选点 "F8, J10" 或 "8,6" → [{r,c}...] (顺序=优先级)
@@ -1523,7 +1581,7 @@ async function deletePosition() {
 document.getElementById('setupCanvas').addEventListener('click', setupClick);
 setColor(1);
 drawSetupBoard();
-initWeights();
+initWeights().then(mctsPersistRestore);   // ★ 2026-12-26: 权重加载完 → 恢复上次状态(或首次 load())
 loadPositionList();
 </script>
 </body>

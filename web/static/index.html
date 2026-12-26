@@ -251,8 +251,56 @@ window.onload = async () => {
       genSel.innerHTML = list.map(w => `<option value="${w.version}|${w.file}">${w.label}</option>`).join('');
     }
     drawBoard();
+    await restoreServerState();   // ★ 2026-12-26 切页面回来: 服务端 G 里还留着上一局 → 恢复
   } catch (e) { console.error(e); }
 };
+
+// ══════════════════════════════════════════════════════════════════
+// ★ 2026-12-26 用户要求: 切页面回来内容不该被刷掉
+//   服务端 G 是全局的 → 页面重新加载后把上一局 (棋盘/历史/胜率曲线/表单) 读回来
+// ══════════════════════════════════════════════════════════════════
+async function restoreServerState() {
+  try {
+    const r = await fetch(API + '/api/state').then(d => d.json());
+    const st = r && r.state;
+    if (!st || !st.move_count) return;          // 服务端没有对局 → 什么都不做
+    state = st; gameRunning = true;
+    const cfg = st.config || {};
+    const setSel = (id, v) => {
+      const el = document.getElementById(id);
+      if (!el || v === undefined || v === null) return;
+      if (Array.from(el.options).some(o => o.value === String(v))) el.value = String(v);
+    };
+    setSel('blackType', cfg.black_type);
+    setSel('whiteType', cfg.white_type);
+    const setWeight = (verId, wId, w) => {
+      if (!w) return;
+      const ver = String(w).split('|')[0];
+      const ve = document.getElementById(verId);
+      if (ve && Array.from(ve.options).some(o => o.value === ver)) {
+        ve.value = ver;
+        ve.dispatchEvent(new Event('change'));
+        const we = document.getElementById(wId);
+        if (we && Array.from(we.options).some(o => o.value === w)) we.value = w;
+      }
+    };
+    setWeight('blackVer', 'blackWeight', cfg.black_weight);
+    setWeight('whiteVer', 'whiteWeight', cfg.white_weight);
+    if (cfg.sim_count !== undefined) document.getElementById('simCount').value = cfg.sim_count;
+    if (cfg.value_sim !== undefined) document.getElementById('valueSim').value = cfg.value_sim;
+    if (cfg.temperature !== undefined) document.getElementById('tempInput').value = cfg.temperature;
+    document.getElementById('greedy').checked = !!cfg.greedy;
+    document.getElementById('btnStart').textContent = '🎮 重新开局';
+    document.getElementById('history').innerHTML = '';
+    const stones = st.stones || [];
+    drawBoard(stones, stones.length ? stones[stones.length - 1] : null, st.value_map);
+    updateStatus(st);
+    updateHistory(st);
+    updateWinChart(st);
+    window._restoredFromServer = true;
+    if (!st.over) checkAutoAI();     // 轮到 AI 就接着走 (等于"继续这局")
+  } catch (e) { console.warn('[restore-state]', e); }
+}
 
 // ── 绘制棋盘 ──
 function drawBoard(stones, lastMove, valueMap) {

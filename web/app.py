@@ -980,6 +980,7 @@ def build_state():
         'winner': int(G['winner']) if G['winner'] is not None else None,
         'value_map': G.get('value_map'),
         'win_history': G.get('win_history', []),
+        'config': G.get('config') or {},   # ★ 2026-12-26: 页面刷新/切页回来要能恢复表单
     }
 
 
@@ -2528,6 +2529,9 @@ def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
                         if w2 is not None:
                             w2[pa2] -= 1
                     st['aborts'] += 1
+                # ★ 2026-12-26: 撞到「别人正在评估的叶子」时空转抢 GIL → 实测 400 sims
+                #   会烧掉 280 万次 abort（约 1/3 时间浪费在自旋上）。睡 0.2ms 让评估线程拿锁。
+                time.sleep(0.0002)
                 continue
             if leaf is not None:
                 ls, lb, lp, llm = leaf
@@ -3827,6 +3831,12 @@ def api_analysis_probe():
     data = request.json or {}
     weight = data.get('weight', '')
     sim = max(1, min(int(data.get('sim', 800)), 2000))
+    # ★ 2026-12-26 并行 MCTS（接 /api/mcts_viz 同一套 _parallel_mcts_steps）:
+    #   threads>1 → N 线程同树 playout + 虚拟损失；threads<=1（默认）= 原单线程路径，行为零变化
+    #   多线程时 VL 恒开（用户：不开会严重撞车）→ _vl 强制 True
+    _threads = max(1, min(int(data.get('threads', 1) or 1), 16))
+    _vl = True if _threads > 1 else bool(data.get('vl', True))
+    _uctie = bool(data.get('uctie', True))
     stones = data.get('stones') or []
     if not weight:
         return jsonify({'ok': False, 'error': '需要权重'})
@@ -3851,8 +3861,15 @@ def api_analysis_probe():
         canon = (player * board).astype(np.int8)
         # ★ plane3 = 当前局面最后一手 (2026-09-27)
         _lm_p = _lm_of(stones)
-        for _ in range(sim):
-            _agent_search(agent, canon, player=player, last_move=_lm_p)
+        _pstats = None
+        if _threads > 1:
+            # ★ 并行 MCTS（N 线程同树 + VL）—— 与 /api/mcts_viz 的 threads>1 同一实现
+            _steps, _pstats = _parallel_mcts_steps(
+                agent, canon, player, _lm_p, sim,
+                threads=_threads, vl=_vl, uctie=_uctie)
+        else:
+            for _ in range(sim):
+                _agent_search(agent, canon, player=player, last_move=_lm_p)
         sbytes = canon.tobytes()
         cnt = agent.count.get(sbytes); qtab = agent.q.get(sbytes)
         if cnt is None or qtab is None:
@@ -3872,6 +3889,8 @@ def api_analysis_probe():
         best = top[0] if top else None
         return jsonify({'ok': True, 'player': int(player), 'sim': sim,
                         'weight': weight, 'best': best, 'top': top,
+                        'threads': _threads, 'vl': _vl,
+                        'parallel': _pstats,
                         'stones': [{'r': int(s['r']), 'c': int(s['c']), 'v': int(s['v'])} for s in stones]})
     except Exception as e:
         import traceback; traceback.print_exc()
