@@ -2403,6 +2403,206 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None,
     return v, False
 
 
+# ═══════════════════════════════════════════════
+# 并行 MCTS（多线程 + 虚拟损失 VL）★ 2026-12-26
+#   移植自 ~/gomoku_mcts_lab/tools/parallel_mcts_demo.py（同一套公式/同一套口径）
+#   目的: 在 /mcts 页能选「线程数 + 是否开 VL」，看并行模式会不会改变搜索结果
+#   选点 = v24 的 PUCT:  ub = q + (c_init + ln((1+N)/c_base))·√N/(1+N) · prior
+#   VL   = KataGo searchexplorehelpers.cpp:115-150
+#          w_vl = vl_count × 3.0 ; frac = w_vl/(w_vl + max(0.25, N))
+#          Q_eff = Q + (−1 − Q)·frac ; N_eff = N + w_vl
+#   撞到「别人正在评估的叶子」→ 放弃这条 playout 重来（KataGo STATE_EVALUATING）
+#   树 = agent 自己的 dict(policy/valid/count/q/winner, 按棋盘字节=DAG 转置共享)
+#        → 和单线程读的是同一棵树；VL 计数单独放 _vl[s]（不进 q/count）
+# ═══════════════════════════════════════════════
+_PVL_PER_THREAD = 3.0
+_PVL_FLOOR = 0.25
+
+
+def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
+                         threads=4, vl=True, uctie=True):
+    """N 线程同树 playout + VL（虚拟损失）。返回 (steps, stats)
+
+    ★ 2026-12-26: 用户要求 —— 多线程必须开 VL（不开会严重撞车）。
+      所以 threads>1 时 VL 恒开（调用方也强制），vl=False 只在 threads==1 有意义。
+
+    steps 条目形状与单线程 `_traced_search` 一致（node/leaf/terminal/backup），
+    所以 /mcts 页所有面板（回放/路线词频/PV/偏离）不用改。
+    """
+    import math
+    import threading
+    import time
+    import numpy as np
+
+    N2 = 225
+    lock = threading.Lock()
+    vl_arr = {}                 # s(bytes) -> np.int64[225] 每个动作挂起的 VL 计数
+    evaluating = set()          # 正在做网络评估的叶子 s（撞上就中止这条 playout）
+    st = {'done': 0, 'aborts': 0, 'collisions': 0, 'vl_max': 0, 'evals': 0, 'errors': 0}
+    steps = []
+    root_s = canonical.tobytes()
+    t0 = time.perf_counter()
+
+    def _playout():
+        while True:
+            with lock:
+                if st['done'] >= sim:
+                    return
+            path_log = []
+            picked = []                     # [(s, a)] 从根往下的路径
+            leaf = None
+            term_v = None
+            aborted = False
+            with lock:
+                board = canonical
+                s = root_s
+                pl = player
+                lm = last_move
+                while True:
+                    if s not in agent.winner:
+                        agent.winner[s] = agent.env.get_winner((board, BLACK))
+                    w = agent.winner[s]
+                    if w is not None:
+                        term_v = float(w)
+                        path_log.append({'type': 'terminal', 'depth': len(path_log),
+                                         'winner': int(w)})
+                        break
+                    if s not in agent.policy:
+                        if s in evaluating:
+                            aborted = True
+                            break
+                        evaluating.add(s)
+                        leaf = (s, board, pl, lm)
+                        break
+                    cnt = agent.count[s].reshape(-1)
+                    csum = float(cnt.sum())
+                    coef0 = (agent.c_init + math.log1p((1 + csum) / agent.c_base)) * (csum ** 0.5)
+                    prior = np.asarray(agent.policy[s]).reshape(-1)
+                    valid = np.asarray(agent.valid[s]).reshape(-1)
+                    wa = vl_arr.get(s)
+                    if vl and wa is not None and wa.any():
+                        na = cnt.astype(np.float64)
+                        qa = np.asarray(agent.q[s]).reshape(-1).astype(np.float64)
+                        wv = wa.astype(np.float64) * _PVL_PER_THREAD
+                        frac = wv / (wv + np.maximum(_PVL_FLOOR, na))
+                        qa = qa + (-1.0 - qa) * frac          # U_worst = -1 (value 头 ±1)
+                        na = na + wv
+                        ub = np.where(valid, qa + (coef0 / (1.0 + na)) * prior, np.nan)
+                    else:
+                        qa = np.asarray(agent.q[s]).reshape(-1)
+                        ub = np.where(valid, qa + (coef0 / (1.0 + cnt)) * prior, np.nan)
+                    if uctie:
+                        mx = np.nanmax(ub)
+                        cand = np.where(ub >= mx)[0]
+                        if len(cand) > 1:
+                            a = int(cand[np.argmax(prior[cand])])
+                        else:
+                            a = int(cand[0])
+                    else:
+                        a = int(np.nanargmax(ub))
+                    r, c = divmod(a, 15)
+                    path_log.append({'type': 'node', 'depth': len(path_log),
+                                     'action': [int(r), int(c)],
+                                     'ub': round(float(ub[a]), 4)})
+                    if vl:
+                        if wa is None:
+                            wa = np.zeros(N2, np.int64)
+                            vl_arr[s] = wa
+                        if wa[a] > 0:
+                            st['collisions'] += 1
+                        wa[a] += 1
+                        if int(wa[a]) > st['vl_max']:
+                            st['vl_max'] = int(wa[a])
+                    picked.append((s, a))
+                    # 下潜一步：换手 → 本步 1 变下一手的 -1（等价于 next_canonical）
+                    nxt = np.where(board == 0, 0, -board).astype(np.int8)
+                    nxt[r, c] = -1
+                    board = nxt
+                    s = board.tobytes()
+                    pl = -pl if pl is not None else None
+                    lm = (r, c)
+            if aborted:
+                with lock:
+                    for (ps2, pa2) in picked:
+                        w2 = vl_arr.get(ps2)
+                        if w2 is not None:
+                            w2[pa2] -= 1
+                    st['aborts'] += 1
+                continue
+            if leaf is not None:
+                ls, lb, lp, llm = leaf
+                try:
+                    pis, vs = _agent_predict(agent, lb[np.newaxis], players=lp,
+                                             last_moves=(np.array([llm]) if llm is not None else None))
+                    pi = np.exp(np.asarray(pis[0]))
+                    if pi.shape != lb.shape:
+                        pi = pi.reshape(lb.shape)
+                    v_leaf = float(np.asarray(vs[0]).reshape(-1)[0])
+                    valid2 = (lb == 0).astype(np.float32)
+                    masked = pi * valid2
+                    tot = np.sum(masked)
+                    if tot <= 0:
+                        masked = valid2
+                        tot = np.sum(masked)
+                    with lock:
+                        if ls not in agent.policy:
+                            agent.policy[ls] = masked / tot
+                            agent.valid[ls] = valid2
+                        evaluating.discard(ls)
+                        st['evals'] += 1
+                        path_log.append({'type': 'leaf', 'depth': len(path_log),
+                                         'v': round(v_leaf, 4)})
+                except Exception as _e:
+                    with lock:
+                        evaluating.discard(ls)
+                        st['errors'] += 1
+                    print('[parallel-mcts] %s' % _e)
+                    continue
+            else:
+                v_leaf = term_v
+            cur = v_leaf
+            with lock:
+                # ★ 线程在入口处只检查一次 done<sim → 多线程会「超发」几条
+                #   这里再卡一次，保证 steps 数 == sim（对比实验要求同 sim 口径）
+                if st['done'] >= sim:
+                    for (ps2, pa2) in picked:
+                        w2 = vl_arr.get(ps2)
+                        if w2 is not None:
+                            w2[pa2] -= 1
+                    continue
+                for (ps2, pa2) in reversed(picked):
+                    cur = -cur
+                    r, c = divmod(pa2, 15)
+                    ca = agent.count[ps2]
+                    ca[r, c] += 1
+                    qa = agent.q[ps2]
+                    qa[r, c] += (cur - qa[r, c]) / ca[r, c]
+                    w2 = vl_arr.get(ps2)
+                    if w2 is not None:
+                        w2[pa2] -= 1
+                    path_log.append({'type': 'backup', 'depth': len(path_log),
+                                     'action': [int(r), int(c)],
+                                     'v': round(float(cur), 4),
+                                     'count': int(ca[r, c]),
+                                     'q': round(float(qa[r, c]), 4)})
+                st['done'] += 1
+                steps.append({'sim': st['done'],
+                              'count_sum': int(agent.count[root_s].sum()),
+                              'path': path_log})
+
+    ths = [threading.Thread(target=_playout, daemon=True) for _ in range(max(1, threads))]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    dt = time.perf_counter() - t0
+    stats = dict(st)
+    stats.update({'ms': round(dt * 1000, 1),
+                  'sim_per_s': round(sim / max(dt, 1e-9), 1),
+                  'threads': threads, 'vl': bool(vl)})
+    return steps, stats
+
+
 @app.route('/api/mcts_viz', methods=['POST'])
 @require_auth
 def api_mcts_viz():
@@ -2412,6 +2612,10 @@ def api_mcts_viz():
         import numpy as np
         data = request.json or {}
         sim = max(1, min(int(data.get('sim', 50)), 5000))
+        # ★ 2026-12-26 并行 MCTS: 线程数 + 虚拟损失开关 (threads<=1 = 原单线程路径, 行为零变化)
+        _threads = max(1, min(int(data.get('threads', 1) or 1), 16))
+        # ★ 2026-12-26 用户: 多线程必须开 VL（不开会严重撞车）→ threads>1 强制 VL
+        _vl = True if _threads > 1 else bool(data.get('vl', True))
         # 支持自定义局面 (摆谱): stones=[{r,c,v}] v=1黑/-1白; weight='version|file'
         stones_param = data.get('stones')
         weight_param = data.get('weight')
@@ -2479,19 +2683,36 @@ def api_mcts_viz():
             pass
         steps.append({'sim': 0, 'count_sum': 0,
                       'path': [{'type': 'leaf', 'depth': 0, 'v': init_v}] if init_v is not None else []})
-        for i in range(sim):
-            path = []
-            _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m, uctie=uctie)
-            # 本次模拟最终深度 = 末尾 leaf/terminal 节点的 depth+1 (1基层数)
-            final_depth = 0
-            for pnode in reversed(path):
-                if pnode.get('type') in ('leaf', 'terminal'):
-                    final_depth = pnode['depth'] + 1
-                    break
-            depth_hist[final_depth] = depth_hist.get(final_depth, 0) + 1
-            max_depth = max(max_depth, final_depth)
-            depth_sum += final_depth
-            steps.append({'sim': i + 1, 'count_sum': int(t_agent.count[s].sum()), 'path': path})
+        _pstats = None
+        if _threads > 1:
+            # ★ 2026-12-26 并行 MCTS（多线程 + VL）: 同树 N 线程 playout 替掉单线程循环
+            #   steps 形状与单线程一致 → 下游所有面板（回放/路线词频/PV/偏离）照常
+            #   ⚠️ 结果带线程调度随机性（同配置两次跑可能不同）—— 这正是要看的东西
+            steps, _pstats = _parallel_mcts_steps(t_agent, canonical, player, _lm_m,
+                                                 sim, threads=_threads, vl=_vl, uctie=uctie)
+            for stp in steps:
+                fd = 0
+                for pnode in reversed(stp['path']):
+                    if pnode.get('type') in ('leaf', 'terminal'):
+                        fd = pnode['depth'] + 1
+                        break
+                depth_hist[fd] = depth_hist.get(fd, 0) + 1
+                max_depth = max(max_depth, fd)
+                depth_sum += fd
+        else:
+            for i in range(sim):
+                path = []
+                _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m, uctie=uctie)
+                # 本次模拟最终深度 = 末尾 leaf/terminal 节点的 depth+1 (1基层数)
+                final_depth = 0
+                for pnode in reversed(path):
+                    if pnode.get('type') in ('leaf', 'terminal'):
+                        final_depth = pnode['depth'] + 1
+                        break
+                depth_hist[final_depth] = depth_hist.get(final_depth, 0) + 1
+                max_depth = max(max_depth, final_depth)
+                depth_sum += final_depth
+                steps.append({'sim': i + 1, 'count_sum': int(t_agent.count[s].sum()), 'path': path})
         # 全量返回每次 search 的完整路径 (用户用滑块回放任意一次模拟循环)
         # ── 路线 n-gram 词频 (2026-09-07 用户): 全长度子串聚类 — 滑杆切 1~15 步任意长度 ──
         # 任意一条模拟只要经过某片段(开头/中间/结尾均可)就计入该片段
@@ -2659,6 +2880,8 @@ def api_mcts_viz():
             pv_lines = []
         return jsonify({'ok': True, 'sim_count': sim, 'player': int(player),
                         'steps': steps, 'truncated': False,
+                        'threads': _threads, 'vl': _vl,
+                        'parallel': _pstats,      # ★ 2026-12-26: 并行模式统计(ms/sim_per_s/aborts/collisions/vl_max); 单线程为 None
                         'depth_hist': [{'depth': k, 'count': v} for k, v in sorted(depth_hist.items(), reverse=True)],
                         'max_depth': max_depth,
                         'avg_depth': round(depth_sum / max(1, sim), 2),

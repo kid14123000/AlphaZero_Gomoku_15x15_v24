@@ -113,6 +113,9 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
         <button onclick="setTemp(0.15)" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer" title="0.15 = 训练中盘平台值(v36 调度 step≥8)">.15</button>
         <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px;cursor:pointer" title="勾选后 τ 自动跟随训练调度: step0-3: 1.0→0.6, step4-7: 0.6→0.15, step≥8: 0.15 平台(按摆谱手数)"><input type="checkbox" id="tempFollow" checked onchange="onTempFollow()"> 调度</label>
         <label style="font-size:10px;color:#94a3b8;display:flex;align-items:center;gap:2px;cursor:pointer" title="uctie (2026-12-19 训练代码同款): UCB 打平时按 prior(policy) 取最大，而不是 nanargmax 取索引 0 (=A15 角落)。关掉=旧行为(平局取索引0)。改后需重跑模拟"><input type="checkbox" id="pUctie" checked> uctie</label>
+        <label style="font-size:10px;color:#a5b4fc;display:flex;align-items:center;gap:2px" title="并行 MCTS 线程数: >1 启用多线程同树 playout (移植自 gomoku_mcts_lab/tools/parallel_mcts_demo.py)。=1 走原单线程路径, 结果与以前完全一致">线程<input id="pThreads" type="number" min="1" max="16" step="1" value="1" oninput="syncVl()" onchange="syncVl()" style="width:40px;background:#1e293b;color:#a5b4fc;border:1px solid #4338ca;border-radius:4px;padding:1px 4px;font-size:10px"></label>
+        <label style="font-size:10px;color:#a5b4fc;display:flex;align-items:center;gap:2px;cursor:pointer" title="虚拟损失 (virtual loss, KataGo 公式): 线程走到某点就给该点挂 VL, Q_eff = Q+(−1−Q)·frac, N_eff = N+vl×3, 让别的线程被掰到别的分支。关掉=不挂 VL(线程会撞同一个最优点)"><input type="checkbox" id="pVl" checked> VL</label>
+        <span id="vlNote" style="font-size:10px;color:#64748b"></span>
         </div>
         <div id="tempHint" style="font-size:10px;color:#64748b;margin-top:2px"></div>
         <div style="display:flex;gap:4px;margin-top:4px;align-items:center;flex-wrap:wrap">
@@ -1089,7 +1092,7 @@ function renderTopList() {
 }
 
 // ── MCTS 参数面板 (默认值 = 训练配方) ──
-const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03, uctie: true};
+const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03, uctie: true, threads: 1, vl: true};
 setParams(MCTS_DEFAULTS);
 loadCfgList();
 // 温度偏好持久化 (跟随开关 + 手动值)
@@ -1107,6 +1110,25 @@ function setParams(p) {
   document.getElementById('pAlpha').value = p.dirichlet_alpha;
   const cbU = document.getElementById('pUctie');
   if (cbU) cbU.checked = (p.uctie === undefined ? MCTS_DEFAULTS.uctie : !!p.uctie);
+  const th = document.getElementById('pThreads');
+  if (th) th.value = (p.threads === undefined ? MCTS_DEFAULTS.threads : p.threads);
+  const cbV = document.getElementById('pVl');
+  if (cbV) cbV.checked = (p.vl === undefined ? MCTS_DEFAULTS.vl : !!p.vl);
+  syncVl();
+}
+function syncVl() {
+  const th = Math.max(1, Math.min(16, parseInt((document.getElementById('pThreads')||{}).value) || 1));
+  const cb = document.getElementById('pVl');
+  const nt = document.getElementById('vlNote');
+  if (!cb) return;
+  if (th > 1) {
+    // ★ 多线程必须开 VL (不开会严重撞车) → 强制勾选并禁用
+    cb.checked = true; cb.disabled = true;
+    if (nt) nt.textContent = '（多线程强制开 VL）';
+  } else {
+    cb.disabled = false;
+    if (nt) nt.textContent = '';
+  }
 }
 function getParams() {
   return {
@@ -1114,7 +1136,10 @@ function getParams() {
     c_base: parseFloat(document.getElementById('pCbase').value) || MCTS_DEFAULTS.c_base,
     prior_exploration_fraction: parseFloat(document.getElementById('pPexp').value) ?? MCTS_DEFAULTS.prior_exploration_fraction,
     dirichlet_alpha: parseFloat(document.getElementById('pAlpha').value) ?? MCTS_DEFAULTS.dirichlet_alpha,
-    uctie: document.getElementById('pUctie') ? document.getElementById('pUctie').checked : MCTS_DEFAULTS.uctie
+    uctie: document.getElementById('pUctie') ? document.getElementById('pUctie').checked : MCTS_DEFAULTS.uctie,
+    threads: Math.max(1, Math.min(16, parseInt((document.getElementById('pThreads')||{}).value) || 1)),
+    vl: (Math.max(1, Math.min(16, parseInt((document.getElementById('pThreads')||{}).value) || 1)) > 1) ? true
+        : (document.getElementById('pVl') ? document.getElementById('pVl').checked : MCTS_DEFAULTS.vl)
   };
 }
 function cfgStore() { return JSON.parse(localStorage.getItem('mcts_cfgs') || '{}'); }
@@ -1163,11 +1188,17 @@ async function load() {
     body: JSON.stringify({sim: sim, stones: myStones, weight: weight,
       c_init: params.c_init, c_base: params.c_base,
       prior_exploration_fraction: params.prior_exploration_fraction,
-      dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie})}).then(d => d.json());
+      dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie,
+      threads: params.threads, vl: params.vl})}).then(d => d.json());
   if (!r.ok) { document.getElementById('meta').textContent = '❌ ' + (r.error || '失败'); return; }
   const playerName = r.player === 1 ? '黑' : '白';
+  const _ps = r.parallel;
+  const _pLabel = (r.threads && r.threads > 1)
+    ? ` · ⚡并行 ${r.threads} 线程${r.vl ? '+VL' : ' (VL关)'}` +
+      (_ps ? ` ${_ps.sim_per_s} sim/s · 撞车 ${_ps.collisions} · 中止 ${_ps.aborts} · VLmax ${_ps.vl_max}` : '')
+    : '';
   document.getElementById('meta').textContent =
-    `🧠 权重: ${weight} · 模拟 ${r.sim_count} 次 · 轮到 ${playerName} 走 · 局面 ${r.stones.length} 子 · 全部循环已存档可回放`;
+    `🧠 权重: ${weight} · 模拟 ${r.sim_count} 次 · 轮到 ${playerName} 走 · 局面 ${r.stones.length} 子 · 全部循环已存档可回放${_pLabel}`;
   document.getElementById('finalWeight').textContent = `〔权重: ${weight} · ${playerName}视角 · 模拟 ${r.sim_count} 次〕`;
   // 进度 (分母=实际 sim_count)
   const totalSim = r.sim_count;
