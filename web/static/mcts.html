@@ -1199,7 +1199,14 @@ async function load() {
     : '';
   document.getElementById('meta').textContent =
     `🧠 权重: ${weight} · 模拟 ${r.sim_count} 次 · 轮到 ${playerName} 走 · 局面 ${r.stones.length} 子 · 全部循环已存档可回放${_pLabel}`;
-  document.getElementById('finalWeight').textContent = `〔权重: ${weight} · ${playerName}视角 · 模拟 ${r.sim_count} 次〕`;
+  // ★ 2026-12-26 用户要求: 这行同时显示「上次计算耗时 + 计算模式 (单线程/多线程)」
+  const _modeTxt = (r.threads && r.threads > 1)
+    ? `${r.threads} 线程+VL` : '单线程';
+  const _ms = (typeof r.elapsed_ms === 'number') ? r.elapsed_ms
+              : (r.parallel && typeof r.parallel.ms === 'number' ? r.parallel.ms : null);
+  const _timeTxt = (_ms == null) ? '' : (_ms >= 1000 ? (_ms / 1000).toFixed(2) + ' s' : Math.round(_ms) + ' ms');
+  document.getElementById('finalWeight').textContent =
+    `〔权重: ${weight} · ${playerName}视角 · 模拟 ${r.sim_count} 次 · ${_modeTxt}${_timeTxt ? ' · 耗时 ' + _timeTxt : ''}〕`;
   // 进度 (分母=实际 sim_count)
   const totalSim = r.sim_count;
   const seq = r.steps;

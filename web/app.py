@@ -2683,6 +2683,8 @@ def api_mcts_viz():
             pass
         steps.append({'sim': 0, 'count_sum': 0,
                       'path': [{'type': 'leaf', 'depth': 0, 'v': init_v}] if init_v is not None else []})
+        # ★ 2026-12-26 用户要求: 页面要显示「上次计算耗时 + 计算模式」→ 给搜索计时
+        _t_search0 = time.perf_counter()
         _pstats = None
         if _threads > 1:
             # ★ 2026-12-26 并行 MCTS（多线程 + VL）: 同树 N 线程 playout 替掉单线程循环
@@ -2713,6 +2715,7 @@ def api_mcts_viz():
                 max_depth = max(max_depth, final_depth)
                 depth_sum += final_depth
                 steps.append({'sim': i + 1, 'count_sum': int(t_agent.count[s].sum()), 'path': path})
+        _elapsed_ms = round((time.perf_counter() - _t_search0) * 1000, 1)
         # 全量返回每次 search 的完整路径 (用户用滑块回放任意一次模拟循环)
         # ── 路线 n-gram 词频 (2026-09-07 用户): 全长度子串聚类 — 滑杆切 1~15 步任意长度 ──
         # 任意一条模拟只要经过某片段(开头/中间/结尾均可)就计入该片段
@@ -2880,7 +2883,7 @@ def api_mcts_viz():
             pv_lines = []
         return jsonify({'ok': True, 'sim_count': sim, 'player': int(player),
                         'steps': steps, 'truncated': False,
-                        'threads': _threads, 'vl': _vl,
+                        'threads': _threads, 'vl': _vl, 'elapsed_ms': _elapsed_ms,
                         'parallel': _pstats,      # ★ 2026-12-26: 并行模式统计(ms/sim_per_s/aborts/collisions/vl_max); 单线程为 None
                         'depth_hist': [{'depth': k, 'count': v} for k, v in sorted(depth_hist.items(), reverse=True)],
                         'max_depth': max_depth,
