@@ -201,7 +201,8 @@ async function initVersionSelect() {
     const sel = document.getElementById('verSel');
     // 版本别名（v24c_arc 这种机器名不该直接给人看）
     const VNAME = {v24: 'v24（本轮）', v24b: 'v24b', v24d: 'v24d（本轮）',
-                   v24c_arc: 'v24c 归档（上一轮血统）'};
+                   v24c_arc: 'v24c 归档（上一轮血统）',
+                   v36: 'v36（老主线锚点 it11/283/483）'};
     sel.innerHTML = vers.length
       ? vers.map(v => `<option value="${v}">${VNAME[v] || v}</option>`).join('')
       : '<option value="">无权重</option>';

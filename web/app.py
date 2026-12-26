@@ -94,6 +94,13 @@ VERSIONS = [
     #      （归档 11-15~11-22，当前 11-22~11-29）⇒ 数值/趋势【不能跨这两条线比】。
     #   单独放一个版本条目、标签写明「归档」，就是为了在选单里可区分、不混算。
     ('v24c_arc', 'gomoku_checkpoints_v24_v24c_run1', 'Gomoku-v0_pt_v24b.py', 'v24c归档'),
+    # ★ 2026-12-26 用户要求: 把 v36 主线的三个锚点权重接进测评页当对手
+    #   it11  = ~/pk_v36/weights_it11_v36.pt            (md5 80ea1238…)
+    #   it283 = ~/pk_v24c/weights_v24d_it283v36.pt      (md5 9ea6ab55…)
+    #   it483 = ~/pk_v24c/weights_v24d_it483v36.pt      (md5 ba78f920…)
+    #   网络脚本 Gomoku-v0_pt_v36.py 放在 legacy/versions/（resolve_script 回退目录）
+    #   ⚠️ v36 脚本没有 uctie 并列破平逻辑（v24b 才加）→ v36 沿用旧行为，是历史原样
+    ('v36', 'gomoku_checkpoints_v36', 'Gomoku-v0_pt_v36.py', 'v36'),
 ]
 
 _mod_cache = {}
