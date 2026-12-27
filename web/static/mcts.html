@@ -87,6 +87,7 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
     <button onclick="redoStone()" style="background:#8b5cf6;color:#fff;border:none;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↪ 前进</button>
     <button onclick="restorePosition()" title="恢复到载入题目的原始局面 (清除你后来手动加的/删的子)" style="background:#1e293b;color:#34d399;border:1px solid #475569;border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer">↺ 复原题目</button>
     <button onclick="useGameBoard()" style="background:#1e293b;color:#7dd3fc;border:1px solid #475569;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">📋 取当前对弈局面</button>
+    <button onclick="mctsResetAll()" title="清掉本页存档 (摆的子 / 面板参数 / 权重 / 上次搜索结果) 并回到空白页" style="background:#1e293b;color:#f87171;border:1px solid #7f1d1d;border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer">🔄 刷新</button>
     </div>
     </div>
     <div style="display:flex;gap:8px;flex:1;min-height:0;align-items:stretch">
@@ -1204,10 +1205,31 @@ function mctsPersistSave(r) {
   } catch (e) { console.warn('[mcts-persist]', e); }
 }
 
+// ★ 2026-12-27 用户要求: 「刷新」按钮 —— 清掉存档(摆的子/面板参数/权重/上次结果) 回到空白页
+function mctsResetAll() {
+  if (!confirm('清空当前局面、面板参数和搜索结果, 回到空白页面?')) return;
+  try {
+    localStorage.removeItem(MCTS_PERSIST_KEY);
+    localStorage.removeItem('mcts_tau');
+    localStorage.removeItem('mcts_tau_follow');
+    sessionStorage.setItem('mcts_reset_skipload', '1');   // 刷新后别再对空盘自动跑一次搜索
+  } catch (e) {}
+  location.reload();
+}
+
 function mctsPersistRestore() {
   let st = null;
   try { st = JSON.parse(localStorage.getItem(MCTS_PERSIST_KEY) || 'null'); } catch (e) {}
-  if (!st || (!st.stones || !st.stones.length) && !st.r) { _mctsPersistReady = true; load(); return; }
+  if (!st || (!st.stones || !st.stones.length) && !st.r) {
+    _mctsPersistReady = true;
+    let _skip = false;
+    try {
+      _skip = sessionStorage.getItem('mcts_reset_skipload') === '1';
+      sessionStorage.removeItem('mcts_reset_skipload');
+    } catch (e) {}
+    if (_skip) { document.getElementById('meta').textContent = '空白局面 — 摆好子后点「▶ 开始搜索模拟」'; return; }
+    load(); return;
+  }
   myStones = (st.stones || []).map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1}));
   redoStack = [];
   snapPosition();

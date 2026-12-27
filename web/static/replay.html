@@ -934,6 +934,7 @@ async function saveReplayPosition() {
     body: JSON.stringify({name, tag: '回放', stones, answer, score})}).then(d => d.json());
   if (r.ok) {
     note.textContent = `✅ 已保存「${name}」(${stones.length}子${answer ? '·题目' : ''}${score !== null ? '·评分' : ''})`;
+    anLoadPositions();   // 刷新 ④ 的棋谱下拉，刚存的立刻可选
     note.style.color = '#34d399';
   } else {
     note.textContent = '❌ ' + (r.error || '失败');
