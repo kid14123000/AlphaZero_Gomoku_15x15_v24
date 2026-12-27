@@ -3839,7 +3839,7 @@ def api_analysis_start():
     data = request.json or {}
     pos_name = (data.get('pos_name') or '').strip()
     weight = data.get('weight', '')
-    sim = max(1, min(int(data.get('sim', 800)), 2000))
+    sim = max(1, min(int(data.get('sim', 50)), 2000))
     if not pos_name or not weight:
         return jsonify({'ok': False, 'error': '需要棋谱名和权重'})
     if ANALYSIS_STATE['running']:
@@ -3889,7 +3889,7 @@ def api_analysis_probe():
     用户回放到某步想"最新权重会怎么下/评价多少"时用。body: {stones:[{r,c,v}...当前局面], weight, sim}"""
     data = request.json or {}
     weight = data.get('weight', '')
-    sim = max(1, min(int(data.get('sim', 800)), 2000))
+    sim = max(1, min(int(data.get('sim', 50)), 2000))
     # ★ 2026-12-26 并行 MCTS（接 /api/mcts_viz 同一套 _parallel_mcts_steps）:
     #   threads>1 → N 线程同树 playout + 虚拟损失；threads<=1（默认）= 原单线程路径，行为零变化
     #   多线程时 VL 恒开（用户：不开会严重撞车）→ _vl 强制 True

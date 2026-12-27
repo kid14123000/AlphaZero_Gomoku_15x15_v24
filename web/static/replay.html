@@ -125,7 +125,7 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
     <select id="anGenSel"></select>
   </label>
   <label style="font-size:12px;color:#94a3b8">sim
-    <input type="number" id="anSim" value="800" min="1" max="2000" style="width:70px">
+    <input type="number" id="anSim" value="50" min="1" max="2000" style="width:70px">
   </label>
   <label style="font-size:12px;color:#94a3b8">线程
     <select id="anThreads" title="并行 MCTS 线程数 (同 mcts 搜索页 _parallel_mcts_steps: 多线程同树 playout + 虚拟损失)">
@@ -631,13 +631,14 @@ function anQaOf(s) {
 }
 function anApplyMode() { anRender(); anDrawQa(); }
 function anRender() {
+  if (anQaChart) { try { anQaChart.update('none'); } catch (e) {} }
   const stones = anStones.slice(0, anIdx);
   const mode = document.getElementById('anMode').value;
   document.getElementById('anStepLabel').textContent = `${anIdx} / ${anStones.length}`;
   document.getElementById('anSlider').value = anIdx;
   const hl = anIdx > 0 ? anStones[anIdx - 1] : null;
   drawBoard(document.getElementById('anBoard'), stones.map((s, i) => ({...s, n: i + 1})), hl);
-  document.getElementById('anStepInfo').textContent = anIdx === 0 ? '开局' :
+  document.getElementById('anStepInfo').innerHTML = anIdx === 0 ? '开局' :
     `第 ${anIdx} 步: ${fmtCoord(hl.r, hl.c)} (${hl.v === 1 ? '黑' : '白'})` +
     (mode === 'best'
       ? (hl.best_qa !== undefined && hl.best_qa !== null
@@ -677,7 +678,7 @@ function onAnSlider() { anIdx = parseInt(document.getElementById('anSlider').val
 // 🔍 即时重算当前局面: 已落子到 anIdx, 用当前权重+sim 现场搜一次看最高棋力推荐
 async function anProbe() {
   const weight = document.getElementById('anGenSel').value;
-  const sim = parseInt(document.getElementById('anSim').value) || 800;
+  const sim = parseInt(document.getElementById('anSim').value) || 50;
   const cur = anStones.slice(0, anIdx);
   const res = document.getElementById('anProbeResult');
   const btn = document.getElementById('anProbeBtn');
@@ -763,7 +764,7 @@ function anDrawQa() {
   anQaChart = new Chart(cv.getContext('2d'), {
     type: 'line',
     data: { labels: xs.map(String), datasets: ds },
-    plugins: [anLinePlugin],
+    plugins: [anLinePlugin, anCursorPlugin],
     options: {
       responsive: true, animation: false,
       plugins: {
@@ -801,6 +802,33 @@ const anLinePlugin = {
   }
 };
 
+// 红色游标: 当前步进位置 (anIdx) → 曲线上一个红点 + 竖直虚线
+const anCursorPlugin = {
+  id: 'anCursor',
+  afterDraw(chart) {
+    try {
+      const xA = chart.scales.x, yA = chart.scales.y;
+      if (!xA || !yA || !chart.data || !chart.data.labels) return;
+      const pos = chart.data.labels.findIndex(l => +l === anIdx);
+      if (pos < 0) return;
+      const x = xA.getPixelForValue(pos);
+      const ctx = chart.ctx;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(248,113,113,.7)'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 2]);
+      ctx.beginPath(); ctx.moveTo(x, yA.top); ctx.lineTo(x, yA.bottom); ctx.stroke();
+      ctx.setLineDash([]);
+      const ds = chart.data.datasets[0];
+      const v = (ds && ds.data) ? ds.data[pos] : null;
+      if (v !== null && v !== undefined) {
+        const y = yA.getPixelForValue(v);
+        ctx.fillStyle = '#f87171'; ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke();
+      }
+      ctx.restore();
+    } catch (e) {}
+  }
+};
+
 // 🧪 一键: 保存当前回放局为棋谱 → 选同代 v24 权重 → ④ 分析立即开跑
 async function sendToAnalysis() {
   if (!rpStones || !rpStones.length) { alert('先加载一局'); return; }
@@ -835,7 +863,7 @@ async function sendToAnalysis() {
 async function anStart() {
   const posName = document.getElementById('anPosSel').value;
   const weight = document.getElementById('anGenSel').value;
-  const sim = parseInt(document.getElementById('anSim').value) || 800;
+  const sim = parseInt(document.getElementById('anSim').value) || 50;
   const _th = parseInt((document.getElementById('anThreads') || {}).value || 1, 10) || 1;
   const _vl = document.getElementById('anVl') ? document.getElementById('anVl').checked : true;
   const _uctie = document.getElementById('anUctie') ? document.getElementById('anUctie').checked : true;
