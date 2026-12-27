@@ -150,6 +150,45 @@ def _iter_num(f):
         return 10 ** 9
 
 
+# ★ 2026-12-27: M4 farm 根 —— farm_sync_m4.py 每代自动从 v32(CPU 机) 拉 weights.pt/metadata
+#   放到这里；web 的权重解析把 farm 排最前 ⇒ 「最新权重」= farm 的 weights.pt（自动跟着代次走）
+FARM_ROOT = (os.environ.get('GOMOKU_FARM_ROOT') or os.path.expanduser('~/v24d_m4_farm')).rstrip('/')
+
+
+def _train_roots():
+    """★ 2026-12-27 权重/数据根（优先级从高到低）:
+        1) M4 farm  (~/v24d_m4_farm) —— farm_sync_m4.py 每代自动从 v32(CPU 机) 同步
+           weights.pt + metadata.json ⇒ 这里的 weights.pt 永远是最新权重（默认用这个）
+        2) 本地训练目录 LOCAL_ROOT (~/v24d_m4) —— 历史 itN 权重 + 自对弈 pkl + replay 索引
+        3) web 项目目录 PARENT_DIR —— 更早的同步副本
+    同一文件名在多根都存在时，**靠前的根优先**（scan_weights 按 f in _done_files 跳过）。
+    环境变量 GOMOKU_FARM_ROOT 可覆盖 farm 根（置空 = 不用 farm）。
+    """
+    out = []
+    try:
+        if FARM_ROOT and os.path.isdir(FARM_ROOT) and FARM_ROOT not in out:
+            out.append(FARM_ROOT)
+    except NameError:
+        pass
+    try:
+        if LOCAL_ROOT and os.path.isdir(LOCAL_ROOT) and LOCAL_ROOT not in out:
+            out.append(LOCAL_ROOT)
+    except NameError:
+        pass
+    if PARENT_DIR not in out:
+        out.append(PARENT_DIR)
+    return out
+
+
+def _weights_meta_iter(dirpath):
+    """从 <dir>/metadata.json 取 iteration（weights.pt = 该 iteration-1 训出的那一副）"""
+    try:
+        with open(os.path.join(dirpath, 'metadata.json')) as f:
+            return int(json.load(f).get('iteration') or 0)
+    except Exception:
+        return 0
+
+
 def _version_dirs(dirname):
     """某版本目录的【全部候选目录】，按优先级排序。
 
@@ -159,14 +198,9 @@ def _version_dirs(dirname):
           拉回来的全部历史 (it0~it146)
       只认一个根会导致「权重只剩 4 个」，选单里历史权重全消失 ✗
       ⇒ 两个根都扫，同名**以本地训练目录为准**（那是当前在跑这一轮的真身）。
+    ★ 2026-12-27: 再加 farm 根到最前面 (见 _train_roots)。
     """
-    roots = []
-    try:
-        if LOCAL_ROOT and os.path.isdir(LOCAL_ROOT):
-            roots.append(LOCAL_ROOT)
-    except NameError:
-        pass
-    roots.append(PARENT_DIR)
+    roots = _train_roots()
     out = []
     for r in roots:
         d = os.path.join(r, dirname)
@@ -199,25 +233,22 @@ def _version_dir(dirname):
     # ★ 2026-11-29: 训练搬回本机 M4 后，权重目录在 LOCAL_ROOT 下（如
     #   /Users/kid/v24d_m4/gomoku_checkpoints_v24），不在 web 项目里。
     #   先查 LOCAL_ROOT，再回落到 web 项目目录（老的同步副本）。
-    _roots = []
-    try:
-        if LOCAL_ROOT and os.path.isdir(LOCAL_ROOT):
-            _roots.append(LOCAL_ROOT)
-    except NameError:
-        pass
-    _roots.append(PARENT_DIR)
+    # ★ 2026-12-27: farm 根排最前（见 _train_roots）
+    _roots = _train_roots()
     for _r in _roots:
         d = os.path.join(_r, dirname)
         if os.path.isdir(d):
             return d
     import glob as _glob, re as _re
     cands = []
-    for p in _glob.glob(os.path.join(_roots[0], dirname + '_round*')):
-        m = _re.search(r'_round(\d+)$', p)
-        if m and os.path.isdir(p):
-            cands.append((int(m.group(1)), p))
+    for _r in _roots:
+        for p in _glob.glob(os.path.join(_r, dirname + '_round*')):
+            m = _re.search(r'_round(\d+)$', p)
+            if m and os.path.isdir(p):
+                cands.append((int(m.group(1)), p))
     if cands:
         return sorted(cands)[-1][1]
+    d = os.path.join(_roots[0] if _roots else PARENT_DIR, dirname)
     return d
 
 
@@ -239,6 +270,12 @@ def scan_weights():
                     continue
                 _done_files.add(f)
                 label = '最新权重' if f == 'weights.pt' else f.replace('.pt', '').replace('weights_it', '代')
+                # ★ 2026-12-27: weights.pt 带上代次 (metadata.iteration-1) → 选单里一眼能看出是第几代
+                #   (weights.pt 是「训完 it(N-1) 存盘」的那一副, metadata.iteration = 正在跑的 N)
+                if f == 'weights.pt':
+                    _it = _weights_meta_iter(d)
+                    if _it > 0:
+                        label = '最新权重(代%d)' % (_it - 1)
                 # 文件名可能已带版本后缀（如 weights_it5_v3.pt），label 去重
                 # 文件名里可能带权重后缀（_v24），归档版本的 disp 是「v24c归档」匹配不到它
                 label = label.replace(f'_{disp}', '').replace('_v24', '')
@@ -1123,9 +1160,21 @@ def api_weights():
     meta = load_metadata()
     default_sim = meta.get('config', {}).get('sim_count', 50)
     ws = scan_weights()
+    # ★ 2026-12-27: 给前端一个明确默认权重 —— 优先「最新权重」(farm 的 weights.pt, 每代自动更新)
+    _awv = _active_weight_version()
+    _def = None
+    for _w in ws:
+        if _w['version'] == _awv and _w['file'] == 'weights.pt':
+            _def = '%s|%s' % (_awv, _w['file'])
+            break
+    if _def is None:
+        _c = [w for w in ws if w['version'] == _awv]
+        if _c:
+            _def = '%s|%s' % (_awv, _c[-1]['file'])
     return jsonify({
         'weights': ws,
         'default_sim': default_sim,
+        'default_weight': _def,        # ★ 2026-12-27 默认权重 (版本|文件)
         # ★ 当前活跃槽 (2026-09-27): 各页面用它决定默认版本, 换槽不用再改页面 ✗
         'active': TRAIN_VERSION,
         # ★ 2026-11-21: 真正能用来筛权重的版本名（槽名 v24b → 权重版本 v24）
@@ -3667,7 +3716,7 @@ def _save_analysis_records(recs):
     os.replace(tmp, ANALYSIS_FILE)
 
 
-def _run_analysis(pos_name, stones, weight, sim):
+def _run_analysis(pos_name, stones, weight, sim, threads=1, vl=True, uctie=True):
     """后台线程: 逐局面(落子前)用所选权重 MCTS sim 次。
     同时输出两种 qa (2026-09-10 用户: 要最高棋力口径):
       actual_qa: 棋谱实际落子点 Q (评估棋谱那手好坏)
@@ -3703,8 +3752,12 @@ def _run_analysis(pos_name, stones, weight, sim):
             canon = (v * board).astype(np.int8)
             # ★ plane3 = 这一步的【上一手】= stones[k-1] (k=0 时 None) (2026-09-27)
             _lm_r = _lm_of(stones[:k])
-            for _ in range(sim):
-                _agent_search(agent, canon, player=v, last_move=_lm_r)
+            if threads and threads > 1:
+                # ★ 并行 MCTS（同 mcts 页 / _parallel_mcts_steps: 多线程同树 + VL）
+                _parallel_mcts_steps(agent, canon, v, _lm_r, sim, threads=threads, vl=vl, uctie=uctie)
+            else:
+                for _ in range(sim):
+                    _agent_search(agent, canon, player=v, last_move=_lm_r)
             sbytes = canon.tobytes()
             cnt = agent.count.get(sbytes)
             qtab = agent.q.get(sbytes)
@@ -3798,9 +3851,15 @@ def api_analysis_start():
     if not stones or stones[0]['v'] != 1:
         return jsonify({'ok': False, 'error': '棋谱需从黑1(v=1)开始完整落子序列'})
     n = len(stones)
+    # ★ 2026-12-27 线程/VL（复用 mcts 页并行 MCTS 实现，多线程快一些）
+    _threads = max(1, min(int(data.get('threads', 1) or 1), 16))
+    _vl = bool(data.get('vl', True))
+    _uctie = bool(data.get('uctie', True))
     ANALYSIS_STATE.update({'running': True, 'pos_name': pos_name, 'weight': weight, 'sim': sim,
+                           'threads': _threads, 'vl': _vl,
                            'total': n, 'done': 0, 'error': None, 'cancel': False})
-    t = _threading.Thread(target=_run_analysis, args=(pos_name, stones, weight, sim), daemon=True)
+    t = _threading.Thread(target=_run_analysis,
+                          args=(pos_name, stones, weight, sim, _threads, _vl, _uctie), daemon=True)
     t.start()
     return jsonify({'ok': True, 'total': n})
 
@@ -5975,6 +6034,8 @@ def replay_page():
 # 自对弈数据观察 (replay_pool)
 from replay_api import replay_bp
 app.register_blueprint(replay_bp)
+from ops_api import ops_bp
+app.register_blueprint(ops_bp)
 
 
 @app.route('/api/opening_dist', methods=['POST'])

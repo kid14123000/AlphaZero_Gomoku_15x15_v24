@@ -35,6 +35,7 @@ h1{font-size:19px;margin:4px 0}
   <a href="/eval"><i>⚔️</i> 棋力测评</a>
   <a href="/study"><i>🔬</i> 摆谱研究</a>
   <a href="/dashboard"><i>📊</i> 训练监控</a>
+  <a href="/ops">🛰 总调度台</a>
   <a href="/network" class="active"><i>🧠</i> 网络前向</a>
   <a href="/mcts"><i>🔍</i> MCTS搜索</a>
   <a href="/evolution"><i>🧬</i> 开局演化</a>
@@ -389,7 +390,7 @@ function initWeights() {
   return fetch(API + '/api/weights').then(r => r.json()).then(d => {
     const ws = (d.weights || []).filter(w => w.version !== 'v16');  // v16 是 9×9, 网络页(15×15)不兼容
     window._weights = ws;
-    const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
+    const itNum = f => { if (f === 'weights.pt') return 1e9; const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };  // ★ weights.pt=最新权重排最前(2026-12-27)
     const vers = [...new Set(ws.map(w => w.version))].sort();
     const verSel = document.getElementById('weightVer');
     verSel.innerHTML = vers.map(v => `<option value="${v}">${v}</option>`).join('');

@@ -38,6 +38,7 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
   <a href="/eval"><i>⚔️</i> 棋力测评</a>
   <a href="/study"><i>🔬</i> 摆谱研究</a>
   <a href="/dashboard"><i>📊</i> 训练监控</a>
+  <a href="/ops">🛰 总调度台</a>
   <a href="/network"><i>🧠</i> 网络前向</a>
   <a href="/mcts"><i>🔍</i> MCTS搜索</a>
   <a href="/evolution"><i>🧬</i> 开局演化</a>
@@ -67,6 +68,7 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
 <div class="sec" style="border-color:#7c3aed">
 <div class="sec-title">① 对局回放 (看 AI 下棋风格)</div>
 <div class="ctrl">
+  <label style="font-size:12px;color:#94a3b8">来源 <select id="rpSrc" onchange="onRpSrc()"><option value="self">自对弈</option><option value="rapfi">Rapfi 测评</option></select></label>
   <label style="font-size:12px;color:#94a3b8">代 <select id="rpIter" onchange="loadGames()"></select></label>
   <label style="font-size:12px;color:#94a3b8">局 <select id="rpGame" onchange="loadGame()" disabled></select></label>
   <span id="rpMeta" style="font-size:12px;color:#94a3b8"></span>
@@ -102,6 +104,7 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
           <input id="rpAnsInput" placeholder="🎯选点 F8,J10" title="出题: 你认为该局面正确的选点(逗号分隔, 按优先级)" style="background:#1e293b;color:#fbbf24;border:1px solid #b45309;border-radius:6px;padding:4px 8px;width:120px">
           <input id="rpScoreInput" placeholder="🎯评分" title="当前玩家视角胜率(-1~1)" style="background:#1e293b;color:#34d399;border:1px solid #059669;border-radius:6px;padding:4px 8px;width:60px" type="number" min="-1" max="1" step="0.05">
           <button onclick="saveReplayPosition()" style="background:#1e293b;color:#34d399;border:1px solid #059669;border-radius:6px;padding:4px 12px;cursor:pointer">💾 保存</button>
+          <button onclick="sendToAnalysis()" title="把这局存成棋谱 → 自动跳到 ④ 分析 (选同代 v24 权重, 直接开跑重算 qa)" style="background:#1e293b;color:#a78bfa;border:1px solid #7c3aed;border-radius:6px;padding:4px 12px;cursor:pointer">🧪 送去分析</button>
           <span id="rpSaveNote" style="font-size:10px;color:#64748b"></span>
         </div>
       </div>
@@ -123,6 +126,17 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
   </label>
   <label style="font-size:12px;color:#94a3b8">sim
     <input type="number" id="anSim" value="800" min="1" max="2000" style="width:70px">
+  </label>
+  <label style="font-size:12px;color:#94a3b8">线程
+    <select id="anThreads" title="并行 MCTS 线程数 (同 mcts 搜索页 _parallel_mcts_steps: 多线程同树 playout + 虚拟损失)">
+      <option value="1">1</option><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option>
+    </select>
+  </label>
+  <label style="font-size:12px;color:#94a3b8;cursor:pointer" title="VL 虚拟损失: 并行时给挂起路径打虚拟损失防撞撞; 可关">
+    <input type="checkbox" id="anVl" checked> VL
+  </label>
+  <label style="font-size:12px;color:#94a3b8;cursor:pointer" title="uctie: UCB 并列时按先验取大 (训练同款默认开)">
+    <input type="checkbox" id="anUctie" checked> uctie
   </label>
   <label style="font-size:12px;color:#94a3b8">口径
     <select id="anMode" onchange="anApplyMode()" title="best=权重最高棋力(argmax)会下那点的Q, 看局面本身胜率; 落子=棋谱实际落子点Q, 看那手好坏">
@@ -309,6 +323,7 @@ function switchVersion() {
   initIndex();
 }
 let ITERS = [];          // [{iter, games}]
+let RP_SRC = 'self';      // 回放来源: self=自对弈 / rapfi=测评棋谱
 let rpStones = [];       // 当前回放局 stones
 let rpIdx = 0;
 let patStones = [];      // 摆棋型 {r,c,v}
@@ -398,27 +413,43 @@ function selPatIters(mode) {
 }
 async function loadGames() {
   const it = document.getElementById('rpIter').value;
-  const r = await fetch(API + '/api/replay/games', {method: 'POST',
+  const url = RP_SRC === 'rapfi' ? '/api/replay/rapfi_games' : '/api/replay/games';
+  const r = await fetch(API + url, {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({iter: it})}).then(d => d.json());
   if (!r.ok) return;
   const sel = document.getElementById('rpGame');
   sel.disabled = false;
-  sel.innerHTML = r.games.map((g, i) =>
-    `<option value="${i}">局${i} (${g.steps}步, ${g.winner === 1 ? '黑胜' : g.winner === -1 ? '白胜' : '平'})</option>`).join('');
+  sel.innerHTML = r.games.map((g, i) => RP_SRC === 'rapfi'
+    ? `<option value="${i}">局${i} (${g.steps}步, ${g.winner === 1 ? '黑胜' : '白胜'}, 我执${g.net_black ? '黑' : '白'}${g.net_won ? ' ✅胜' : ' ❌负'})</option>`
+    : `<option value="${i}">局${i} (${g.steps}步, ${g.winner === 1 ? '黑胜' : g.winner === -1 ? '白胜' : '平'})</option>`).join('');
   loadGame();
+}
+async function onRpSrc() {
+  RP_SRC = document.getElementById('rpSrc').value;
+  if (RP_SRC === 'rapfi') await initRapfiIndex(); else await initIndex();
+}
+async function initRapfiIndex() {
+  const r = await fetch(API + '/api/replay/rapfi_index').then(d => d.json());
+  if (!r.ok) return;
+  const sel = document.getElementById('rpIter');
+  sel.innerHTML = r.iters.map(x => `<option value="${x.iter}">it${x.iter} (${x.wins}/${x.games} 胜)</option>`).join('');
+  if (r.iters.length) sel.value = r.iters[0].iter;
+  document.getElementById('rpMeta').textContent = 'Rapfi 测评棋谱（只执黑 · 800 sims · d黑6/d白4）';
+  loadGames();
 }
 async function loadGame() {
   const it = document.getElementById('rpIter').value;
-  const games = await fetch(API + '/api/replay/games', {method: 'POST',
+  const games = await fetch(API + (RP_SRC === 'rapfi' ? '/api/replay/rapfi_games' : '/api/replay/games'), {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({iter: it})}).then(d => d.json());
   const g = games.games[parseInt(document.getElementById('rpGame').value)];
   if (!g) return;
-  const r = await fetch(API + '/api/replay/game', {method: 'POST',
+  const r = await fetch(API + (RP_SRC === 'rapfi' ? '/api/replay/rapfi_game' : '/api/replay/game'), {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({file: g.file})}).then(d => d.json());
   if (!r.ok) return;
   rpStones = r.stones.map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1, qa: s.qa}));
-  document.getElementById('rpMeta').textContent =
-    `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 共 ${r.steps} 步 · ${g.file}`;
+  document.getElementById('rpMeta').textContent = RP_SRC === 'rapfi'
+    ? `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 我方${r.net_black ? '执黑' : '执白'} ${r.net_won ? '✅胜' : '❌负'} · ${r.sims}sims (d黑${r.db}/d白${r.dw}) · 共 ${r.steps} 步 · ${g.file}`
+    : `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 共 ${r.steps} 步 · ${g.file}`;
   drawRpQaChart(rpStones);
   rpIdx = rpStones.length;  // 默认终局
   const slider = document.getElementById('rpSlider');
@@ -659,7 +690,7 @@ async function anProbe() {
   try {
     const r = await fetch(API + '/api/analysis/probe', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({stones: cur.map(s => ({r: s.r, c: s.c, v: s.v})), weight, sim})}).then(d => d.json());
+      body: JSON.stringify({stones: cur.map(s => ({r: s.r, c: s.c, v: s.v})), weight, sim, threads: parseInt((document.getElementById('anThreads') || {}).value || 1, 10) || 1, vl: document.getElementById('anVl') ? document.getElementById('anVl').checked : true, uctie: document.getElementById('anUctie') ? document.getElementById('anUctie').checked : true})}).then(d => d.json());
     if (!r.ok) { res.innerHTML = '❌ ' + (r.error || '失败'); return; }
     const b = r.best;
     const toMove = r.player === 1 ? '黑' : '白';
@@ -770,19 +801,53 @@ const anLinePlugin = {
   }
 };
 
+// 🧪 一键: 保存当前回放局为棋谱 → 选同代 v24 权重 → ④ 分析立即开跑
+async function sendToAnalysis() {
+  if (!rpStones || !rpStones.length) { alert('先加载一局'); return; }
+  const src = document.getElementById('rpSrc').value;
+  const it = document.getElementById('rpIter').value;
+  const gi = document.getElementById('rpGame').value;
+  const gen = parseInt(String(it).replace(/^2/, ''), 10) || parseInt(it, 10);
+  const name = (src === 'rapfi' ? 'rapfi_it' : 'self_it') + it + '_g' + gi;
+  const stones = rpStones.map(s => ({r: s.r, c: s.c, v: s.v}));
+  const note = document.getElementById('rpSaveNote');
+  note.textContent = '⏳ 保存中…'; note.style.color = '#94a3b8';
+  const r = await fetch('/api/positions/save', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name: name, tag: '回放', stones: stones})}).then(d => d.json());
+  if (!r.ok) { note.textContent = '❌ ' + (r.error || '保存失败'); note.style.color = '#f87171'; return; }
+  note.textContent = '✅ 已存「' + name + '」→ 送 ④ 分析'; note.style.color = '#34d399';
+  await anLoadPositions();
+  const sel = document.getElementById('anPosSel');
+  if (!Array.from(sel.options).some(o => o.value === name)) { alert('④ 列表没找到 ' + name); return; }
+  sel.value = name;
+  await onAnPosChange();
+  document.getElementById('anVerSel').value = 'v24';
+  anLoadGens();
+  const gsel = document.getElementById('anGenSel');
+  const want = 'v24|weights_it' + gen + '_v24.pt';
+  if (Array.from(gsel.options).some(o => o.value === want)) gsel.value = want;
+  document.getElementById('anPosSel').scrollIntoView({block: 'center'});
+  document.getElementById('anStatus').textContent =
+    '🚀 已选 ' + name + ' · ' + (gsel.options[gsel.selectedIndex] ? gsel.options[gsel.selectedIndex].text : '?') + ' → 开始重算…';
+  await anStart();
+}
+
 async function anStart() {
   const posName = document.getElementById('anPosSel').value;
   const weight = document.getElementById('anGenSel').value;
   const sim = parseInt(document.getElementById('anSim').value) || 800;
+  const _th = parseInt((document.getElementById('anThreads') || {}).value || 1, 10) || 1;
+  const _vl = document.getElementById('anVl') ? document.getElementById('anVl').checked : true;
+  const _uctie = document.getElementById('anUctie') ? document.getElementById('anUctie').checked : true;
   if (!posName || !weight) { alert('请选择棋谱和权重'); return; }
   const btn = document.getElementById('anBtn');
   btn.disabled = true;
   document.getElementById('anCancelBtn').style.display = '';
   document.getElementById('anProgressWrap').style.display = '';
-  document.getElementById('anStatus').textContent = `🚀 重算中: ${posName.slice(0, 30)} · ${weight.replace('weights_it', 'it').replace('.pt', '')} · sim${sim} — 本地 CPU 每步约几十秒, 耐心等待`;
+  document.getElementById('anStatus').textContent = `🚀 重算中: ${posName.slice(0, 30)} · ${weight.replace('weights_it', 'it').replace('.pt', '')} · sim${sim} · T${_th}${_th > 1 ? (_vl ? '+VL' : '') : ''} — 本地 CPU 每步约几十秒, 耐心等待`;
   const r = await fetch(API + '/api/analysis/start', {method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({pos_name: posName, weight, sim})}).then(d => d.json());
+    body: JSON.stringify({pos_name: posName, weight, sim, threads: _th, vl: _vl, uctie: _uctie})}).then(d => d.json());
   if (!r.ok) { alert('启动失败: ' + (r.error || '')); btn.disabled = false; return; }
   // 轮询进度
   if (anTimer) clearInterval(anTimer);
@@ -948,6 +1013,7 @@ async function doSearch() {
   window._matches = ms;
 }
 async function jumpToMatch(i) {
+  if (RP_SRC !== 'self') { document.getElementById('rpSrc').value = 'self'; RP_SRC = 'self'; await initIndex(); }
   const m = window._matches[i];
   const r = await fetch(API + '/api/replay/game', {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({file: m.file})}).then(d => d.json());

@@ -67,6 +67,14 @@ def _ver_paths(version):
             _roots.append(_lr)
     except Exception:
         pass
+    # ★ 2026-12-27: farm 根作为【补充】根 —— 排在 local_root 之后（主数据/索引在 local_root，
+    #   farm 只有本机 1xx 那批 pkl，没索引）→ 只有 local_root 里缺这个版本时才用到它
+    try:
+        _fr = (os.environ.get('GOMOKU_FARM_ROOT') or os.path.expanduser('~/v24d_m4_farm')).rstrip('/')
+        if _fr and os.path.isdir(_fr) and _fr not in _roots:
+            _roots.append(_fr)
+    except Exception:
+        pass
     _roots.append(PROJ)
     for name in candidates:
         for _root in _roots:
@@ -430,3 +438,87 @@ def replay_search():
                             return jsonify({'ok': True, 'matches': matches,
                                             'truncated': True, 'count': len(matches)})
     return jsonify({'ok': True, 'matches': matches, 'truncated': False, 'count': len(matches)})
+
+
+# ═══════════════════════════════════════════════
+# Rapfi 测评棋谱（2026-12-27）: ~/pk_v24c/rapfi_s400_it*_g20_*.jsonl
+#   each jsonl line = 1 局: {winner, n, net_won, net_black, sims, depth_black, depth_white, mv:[[r,c],...]}
+# ═══════════════════════════════════════════════
+RAPFI_DIR = os.path.expanduser('~/pk_v24c')
+RAPFI_DIRS = [RAPFI_DIR, os.path.expanduser('~/ops_data')]   # 老测评在 ops_data（i7 推来的）
+
+
+def _rapfi_jsonl(it=None):
+    seen = {}
+    pat = 'rapfi_s400_it%s_g20_*.jsonl' % ('*' if it is None else it)
+    for d in RAPFI_DIRS:
+        for f in glob.glob(os.path.join(d, pat)):
+            seen.setdefault(os.path.basename(f), f)
+    return sorted(seen.values())
+
+
+@replay_bp.route('/api/replay/rapfi_index')
+def replay_rapfi_index():
+    agg = {}
+    for f in _rapfi_jsonl():
+        b = os.path.basename(f)
+        try:
+            it = int(b[len('rapfi_s400_it'):].split('_')[0])
+        except Exception:
+            continue
+        a = agg.setdefault(it, {'iter': it, 'games': 0, 'wins': 0})
+        try:
+            for ln in open(f, errors='ignore'):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                d = json.loads(ln)
+                a['games'] += 1
+                a['wins'] += 1 if d.get('net_won') else 0
+        except Exception:
+            pass
+    return jsonify({'ok': True, 'iters': [agg[k] for k in sorted(agg, reverse=True)]})
+
+
+@replay_bp.route('/api/replay/rapfi_games', methods=['POST'])
+def replay_rapfi_games():
+    it = (request.json or {}).get('iter')
+    games = []
+    for f in _rapfi_jsonl(it):
+        try:
+            lines = [x for x in open(f, errors='ignore') if x.strip()]
+        except Exception:
+            continue
+        for i, ln in enumerate(lines):
+            try:
+                d = json.loads(ln)
+            except Exception:
+                continue
+            games.append({'file': os.path.basename(f) + '#' + str(i), 'steps': d.get('n'),
+                          'winner': d.get('winner'), 'net_won': d.get('net_won'),
+                          'net_black': d.get('net_black'), 'sims': d.get('sims'),
+                          'db': d.get('depth_black'), 'dw': d.get('depth_white')})
+    return jsonify({'ok': True, 'iter': int(it), 'games': games})
+
+
+@replay_bp.route('/api/replay/rapfi_game', methods=['POST'])
+def replay_rapfi_game():
+    ref = (request.json or {}).get('file') or ''
+    fn, _, gi = ref.partition('#')
+    p = None
+    for d in RAPFI_DIRS:
+        if os.path.exists(os.path.join(d, fn)):
+            p = os.path.join(d, fn)
+            break
+    if not p:
+        return jsonify({'ok': False, 'error': '文件不存在: ' + fn})
+    lines = [x for x in open(p, errors='ignore') if x.strip()]
+    try:
+        d = json.loads(lines[int(gi or 0)])
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)})
+    stones = [{'r': int(r), 'c': int(c), 'v': 1 if k % 2 == 0 else -1}
+              for k, (r, c) in enumerate(d.get('mv') or [])]
+    return jsonify({'ok': True, 'file': ref, 'winner': d.get('winner'), 'steps': len(stones),
+                    'stones': stones, 'net_won': d.get('net_won'), 'net_black': d.get('net_black'),
+                    'sims': d.get('sims'), 'db': d.get('depth_black'), 'dw': d.get('depth_white')})

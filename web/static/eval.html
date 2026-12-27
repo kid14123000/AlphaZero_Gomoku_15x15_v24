@@ -50,6 +50,7 @@
   <a href="/game9">🎯 9×9</a>
   <a href="/eval" class="active">⚔️ 棋力测评</a>
   <a href="/dashboard">📊 训练监控</a>
+  <a href="/ops">🛰 总调度台</a>
   <a href="/mcts">🧠 MCTS</a>
   <a href="/network">🔬 网络</a>
   <a href="/evolution">📈 演化</a>
@@ -179,13 +180,16 @@ function fmtCoord(r, c) { return LETTERS[c] + (15 - r); }
 async function loadWeights() {
   const ver = document.getElementById('verSel').value;
   const r = await fetch(API + '/api/weights').then(d => d.json());
-  const ws = (r.weights || []).filter(w => w.version === ver && w.file !== 'weights.pt');
+  // ★ 2026-12-27: 不再排除 weights.pt —— 它现在是「最新权重」(farm 每代自动更新)，且是默认选项
+  const ws = (r.weights || []).filter(w => w.version === ver);
   _weights = ws;
-  const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
+  const itNum = f => { if (f === 'weights.pt') return 1e9; const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
   ws.sort((a, b) => itNum(b.file) - itNum(a.file));
   const genSel = document.getElementById('genSel');
   genSel.innerHTML = ws.length ? ws.map(w => `<option value="${w.version}|${w.file}">${w.label}</option>`).join('')
                                : '<option value="">无权重</option>';
+  // ★ 2026-12-27 默认选中 default_weight (最新权重 = farm 的 weights.pt)
+  if (r.default_weight && [...genSel.options].some(o => o.value === r.default_weight)) genSel.value = r.default_weight;
 }
 document.getElementById('verSel').onchange = loadWeights;
 

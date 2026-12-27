@@ -109,6 +109,7 @@ canvas#board { display: block; cursor: pointer; width: 100%; height: auto; }
   <a href="/eval"><i>⚔️</i> 棋力测评</a>
   <a href="/study" class="active"><i>🔬</i> 摆谱研究</a>
   <a href="/dashboard"><i>📊</i> 训练监控</a>
+  <a href="/ops">🛰 总调度台</a>
   <a href="/network"><i>🧠</i> 网络前向</a>
   <a href="/mcts"><i>🔍</i> MCTS搜索</a>
   <a href="/evolution"><i>🧬</i> 开局演化</a>
@@ -229,7 +230,7 @@ window.onload = async () => {
     const ws = (r.weights || []).filter(w => w.version !== 'v16');  // v16 是 9×9, 摆谱页(15×15)不兼容
     // 二级菜单: 版本 → 代
     window._weights = ws;
-    const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
+    const itNum = f => { if (f === 'weights.pt') return 1e9; const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };  // ★ weights.pt=最新权重排最前(2026-12-27)
     const vers = [...new Set(ws.map(w => w.version))].sort();
     const verSel = document.getElementById('weightVer');
     verSel.innerHTML = vers.map(v => `<option value="${v}">版本 ${v}</option>`).join('');

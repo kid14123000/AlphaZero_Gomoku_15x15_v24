@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>五子棋 AlphaZero · 总调度台</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0f172a;color:#e2e8f0;padding:16px;font-size:13px}
+h1{font-size:1.25rem;margin:10px 0 12px;color:#38bdf8}
+h1 small{font-size:.75rem;color:#64748b;font-weight:400;margin-left:8px}
+nav{display:flex;gap:8px;padding:0 0 10px;flex-wrap:wrap}
+nav a{color:#7dd3fc;text-decoration:none;font-size:12px;padding:5px 12px;border:1px solid #334155;border-radius:6px;background:#0f172a}
+nav a:hover{background:#1e293b}
+nav a.active{background:#1e293b;border-color:#7dd3fc;color:#e2e8f0}
+.row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.card{background:#1e293b;border-radius:10px;padding:12px 14px;flex:1;min-width:220px}
+.card-title{font-size:.68rem;color:#64748b;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px;font-weight:600}
+.big{font-size:1.9rem;font-weight:700}
+.unit{font-size:.8rem;color:#64748b;font-weight:400;margin-left:3px}
+.sub{font-size:.75rem;color:#94a3b8;margin-top:4px;line-height:1.6}
+.track{background:#0f172a;border-radius:8px;height:10px;overflow:hidden;margin:8px 0 4px;border:1px solid #24324a}
+.fill{height:100%;background:linear-gradient(90deg,#38bdf8,#4ade80);border-radius:8px}
+.pill{display:inline-block;font-size:.7rem;padding:1px 8px;border-radius:20px;background:#1e40af;color:#93c5fd;margin-left:4px}
+.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:4px 6px;text-align:right;border-bottom:1px solid #24324a}
+th{color:#64748b;font-weight:500;font-size:11px}
+td:first-child,th:first-child{text-align:left}
+.tbl-card{background:#1e293b;border-radius:10px;padding:10px 14px;flex:1;min-width:330px}
+.tbl-card h3{font-size:.72rem;color:#64748b;text-transform:uppercase;letter-spacing:.5px;margin-bottom:6px}
+.mono{font-family:'SF Mono',Menlo,monospace;font-size:11px;color:#94a3b8;line-height:1.55;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<nav>
+  <a href="/">♟ 对弈</a>
+  <a href="/game9">🎯 9×9对弈</a>
+  <a href="/eval">⚔️ 棋力测评</a>
+  <a href="/study">🔬 摆谱研究</a>
+  <a href="/dashboard">📊 训练监控</a>
+  <a href="/network">🧠 网络前向</a>
+  <a href="/mcts">🔍 MCTS搜索</a>
+  <a href="/evolution">🧬 开局演化</a>
+  <a href="/replay">🗂 自对弈数据</a>
+  <a href="/quiz">📝 出题</a>
+  <a href="/ops" class="active">🛰 总调度台</a>
+</nav>
+
+<h1>🛰 总调度台 <small id="upd">加载中…</small></h1>
+
+<div class="row">
+  <div class="card">
+    <div class="card-title">主线 v32（自对弈 → 训练 → 体检）</div>
+    <div class="big" id="mIt">—</div>
+    <div class="sub" id="mPhase"></div>
+    <div class="track"><div class="fill" id="mFill" style="width:0%"></div></div>
+    <div class="sub" id="mProg"></div>
+    <div class="sub" id="mSaved"></div>
+  </div>
+  <div class="card">
+    <div class="card-title">上一代耗时（分钟）</div>
+    <div id="lastGen" class="sub" style="font-size:.82rem">—</div>
+  </div>
+  <div class="card">
+    <div class="card-title">协同：M4 工兵</div>
+    <div id="coopBox" class="sub">—</div>
+  </div>
+  <div class="card">
+    <div class="card-title">本机常驻脚本</div>
+    <div id="i7Box" class="sub">—</div>
+  </div>
+</div>
+
+<div class="row">
+  <div class="tbl-card">
+    <h3>最近几代（时间 / 局数 / 均手 / 白胜%）</h3>
+    <table id="tGens"></table>
+  </div>
+  <div class="tbl-card">
+    <h3>定时测评 Rapfi 800sim · 只执黑</h3>
+    <div style="max-height:260px;overflow:auto"><table id="tEvals"></table></div>
+    <div class="mono" id="hBox" style="margin-top:8px"></div>
+  </div>
+</div>
+
+<div class="row">
+  <div class="tbl-card">
+    <h3>探针（做题 unique800）</h3>
+    <table id="tProbes"></table>
+  </div>
+  <div class="tbl-card">
+    <h3>同步/日志尾巴</h3>
+    <div class="mono" id="logBox">—</div>
+  </div>
+</div>
+
+<script>
+const PH = {selfplay:'自对弈中', training:'训练中', post_save:'存盘/体检'};
+function esc(s){return String(s==null?'':s).replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));}
+function colNum(v,good,mid){v=Number(v);return v>=good?'ok':v>=mid?'warn':'bad';}
+
+async function load(){
+  try{
+    const r = await fetch('/api/ops'); const d = await r.json();
+    document.getElementById('upd').textContent = '更新 ' + d.time + '（每 20s 自动刷新）';
+    const v = d.v32 || {};
+    if(v.err){ document.getElementById('mPhase').innerHTML = '<span class="bad">v32 ssh 失败: '+esc(v.err.slice(0,80))+'</span>'; }
+    const it = v.iteration;
+    document.getElementById('mIt').innerHTML = 'it' + (it!=null?it:'—') + '<span class="unit">代</span>';
+    document.getElementById('mPhase').innerHTML = '<span class="pill">'+(PH[v.phase]||v.phase||'—')+'</span>';
+    const cnt = v.cur_count||0, exp = v.expect||100;
+    document.getElementById('mFill').style.width = Math.min(100, 100*cnt/Math.max(1,exp)) + '%';
+    document.getElementById('mProg').innerHTML = '本代进度 <b>'+cnt+'/'+exp+'</b>（v32 '+(v.cur_v32||0)+' · M4 '+(v.cur_m4||0)+'） · v32 工兵 '+(v.workers!=null?v.workers:'—');
+    document.getElementById('mSaved').innerHTML = 'weights.pt 存盘：'+(v.saved_at||'—');
+
+    // 上一代
+    const gens = v.gens||[];
+    const g = gens.length? gens[gens.length-1] : null;
+    if(g){
+      document.getElementById('lastGen').innerHTML =
+        '<div style="font-size:1.1rem;font-weight:600;margin-bottom:4px">it'+g.it+' <span class="pill">存 '+esc(g.save)+'</span></div>'+
+        '<div>自对弈 <b>'+(g.sp_min!=null?g.sp_min:'—')+'</b> min</div>'+
+        '<div>训练 <b>'+(g.train_min!=null?g.train_min:'—')+'</b> min</div>'+
+        '<div>体检 <b>'+(g.health_min!=null?g.health_min:'—')+'</b> min</div>'+
+        (g.cycle_min!=null?'<div>存盘→下代收工 <b>'+g.cycle_min+'</b> min</div>':'');
+    }
+
+    // 协同
+    const c = d.coop||{}; const i7 = c.i7||{};
+    document.getElementById('coopBox').innerHTML =
+      '<div>M4 工兵在跑：<b class="'+(c.m4_workers>0?'ok':'warn')+'">'+(c.m4_workers||0)+'</b> 个</div>'+
+      '<div>M4 本代已产：<b>'+(c.m4_cur_files!=null?c.m4_cur_files:'—')+'</b> 局'+(c.m4_stop?' <span class="pill">已停手</span>':'')+'</div>'+
+      '<div>farm 权重：'+esc(c.m4_weights_ts||'—')+'</div>'+
+      '<div>空闲测评进程：<b>'+(c.m4_eval_procs||0)+'</b> · 状态：'+((c.idle_eval||i7.idle_eval)? 'running='+ ((c.idle_eval||i7.idle_eval).running||'—') + ' done=' + ((c.idle_eval||i7.idle_eval).done||[]).slice(-4).join(','):'—')+'</div>';
+    document.getElementById('i7Box').innerHTML =
+      '<div>farm_sync_m4：<b class="'+(c.sync_alive?'ok':'bad')+'">'+(c.sync_alive?'在跑':'停了')+'</b></div>'+
+            '<div>更新：'+esc(d.time)+'</div>';
+
+    // gens 表
+    let h='<tr><th>it</th><th>自对弈</th><th>训练</th><th>体检</th><th>存盘</th></tr>';
+    gens.slice().reverse().forEach(x=>{ h+='<tr><td>'+x.it+'</td><td>'+(x.sp_min!=null?x.sp_min:'—')+'</td><td>'+(x.train_min!=null?x.train_min:'—')+'</td><td>'+(x.health_min!=null?x.health_min:'—')+'</td><td>'+esc(x.save)+'</td></tr>'; });
+    document.getElementById('tGens').innerHTML = h;
+
+    // evals 表
+    let e='<tr><th>权重</th><th>局</th><th>胜</th><th>胜率</th><th>均手</th><th>时间</th></tr>';
+    (d.evals||[]).slice().sort((a,b)=>String(b.ts||'').localeCompare(String(a.ts||''))).slice(0,18).forEach(x=>{
+      const _ch = x.it>=2000?'v32':(x.it>=1000?'4090':'M4老');
+      e+='<tr><td><span style="color:#64748b;font-size:10px">'+_ch+'</span> it'+x.it+'</td><td>'+x.n+'</td><td>'+x.w+'</td><td class="'+colNum(x.rate,50,30)+'">'+x.rate+'%</td><td>'+x.avg_moves+'</td><td>'+esc(x.ts)+'</td></tr>';
+    });
+    document.getElementById('tEvals').innerHTML = e;
+    document.getElementById('hBox').textContent = '体检(M4): ' + (d.health||[]).map(x=>'it'+x.it+' '+x.sec+'s act'+(x.act)+'% dead'+(x.dead)+' pol'+(x.pol?'✅':'❌')+' rel'+(x.rel?'✅':'❌')).join(' | ');
+
+    // probes
+    let p='<tr><th>it</th><th>结果</th><th>share</th><th>act</th><th>时间</th></tr>';
+    (d.probes||[]).slice().reverse().forEach(x=>{ p+='<tr><td>'+x.it+'</td><td class="'+(x.result==='PASS'?'ok':'bad')+'">'+x.result+'</td><td>'+x.share+'</td><td>'+esc(x.act)+'</td><td>'+esc(x.ts)+'</td></tr>'; });
+    document.getElementById('tProbes').innerHTML = p;
+
+    // 日志
+    let lg = '';
+    (c.sync_log||[]).slice(-3).forEach(s=>lg+=s+'\n');
+    (c.idle_eval_log||i7.idle_eval_log||[]).slice(-3).forEach(s=>lg+=s+'\n');
+    (v.log_tail||[]).slice(-4).forEach(s=>lg+=s+'\n');
+    document.getElementById('logBox').textContent = lg || '—';
+  }catch(err){
+    document.getElementById('upd').textContent = '加载失败: '+err;
+  }
+}
+load(); setInterval(load, 20000);
+</script>
+</body>
+</html>

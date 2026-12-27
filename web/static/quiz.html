@@ -34,6 +34,7 @@
   <a href="/eval"><i>⚔️</i> 棋力测评</a>
   <a href="/study"><i>🔬</i> 摆谱研究</a>
   <a href="/dashboard"><i>📊</i> 训练监控</a>
+  <a href="/ops">🛰 总调度台</a>
   <a href="/network"><i>🧠</i> 网络前向</a>
   <a href="/mcts"><i>🔍</i> MCTS搜索</a>
   <a href="/evolution"><i>🧬</i> 开局演化</a>
@@ -103,13 +104,16 @@ let _weights = [];
 async function loadWeights() {
   const ver = document.getElementById('verSel').value;
   const r = await fetch(API + '/api/weights').then(d => d.json());
-  const ws = (r.weights || []).filter(w => w.version === ver && w.file !== 'weights.pt');
+  // ★ 2026-12-27: 不再排除 weights.pt —— 它现在是「最新权重」(farm 每代自动更新)，且是默认选项
+  const ws = (r.weights || []).filter(w => w.version === ver);
   _weights = ws;
-  const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
+  const itNum = f => { if (f === 'weights.pt') return 1e9; const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
   ws.sort((a, b) => itNum(b.file) - itNum(a.file));
   const sel = document.getElementById('genSel');
   sel.innerHTML = ws.length ? ws.map(w => `<option value="${w.version}|${w.file}">${w.label}</option>`).join('')
                             : '<option value="">无权重</option>';
+  // ★ 2026-12-27 默认选中 default_weight (最新权重 = farm 的 weights.pt)
+  if (r.default_weight && [...sel.options].some(o => o.value === r.default_weight)) sel.value = r.default_weight;
 }
 document.getElementById('verSel').onchange = loadWeights;
 // ★ 2026-11-21: 同 eval.html —— 版本下拉从真实权重生成，默认取活跃槽的【权重版本】
@@ -278,7 +282,7 @@ function showTrend(name) {
   // 权重 chips: 当前版本全部代, 默认选最新 + 前3个(跨代对比)
   const ver = document.getElementById('verSel').value;
   const ws = _weights.filter(w => w.version === ver);
-  const itNum = f => { const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
+  const itNum = f => { if (f === 'weights.pt') return 1e9; const m = f.match(/weights_it(\d+)/); return m ? parseInt(m[1]) : -1; };
   ws.sort((a, b) => itNum(b.file) - itNum(a.file));
   const cur = document.getElementById('genSel').value;
   const preselect = new Set([cur, ...ws.slice(0, 3).map(w => w.version + '|' + w.file)]);
