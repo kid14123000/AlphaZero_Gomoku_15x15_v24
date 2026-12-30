@@ -5,6 +5,43 @@
 
 ---
 
+## 2026-12-30 ｜ FPU（first play urgency）训练侧 + web 端同步适配
+
+**训练侧（用户 2026-12-30 改，v32 上用 run.sh 启动，已生效）**
+- `Gomoku-v0_pt_v24b.py`（v32 同份，md5 `f941967b…`）新增：
+  - `GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0'))`（**import 时读一次**，成模块全局）
+  - `reset_mcts()` 里 `self.node_v = {}`；叶子 predict 处 `self.node_v[s] = v`
+  - `search()`：`q_eff = np.where(count[s]==0, node_v[s] − GOMOKU_FPU, q[s])` → 未访问子节点
+    Q **不再是 0**，而是「父节点自己的 v − FPU」
+  - `_par_mcts()` 同款：`np.where((c==0)&(vc==0), node_v[s] − GOMOKU_FPU, q_eff)`
+- `run.sh`：`export GOMOKU_FPU="${GOMOKU_FPU:-0.2}"`（**默认开 0.2**；0=老行为）
+- 备份：`~/v24d_m4_farm/Gomoku-v0_pt_v24b.py.bak_before_fpu`
+
+**本次 web 适配**
+- 仓库 `Gomoku-v0_pt_v24b.py` 从 87435 B（12-19 版）**同步到 v32/farm 最新**（99105 B, md5 `f941967b…`）
+  → 同时带上 FPU/node_v/KL/MPS 兼容层；用前先跑过 `load_mod_for('v24d')` 冒烟
+- `Gomoku-v0_pt_v24.py`（`v24|weights.pt` 默认权重走它）**补同款 FPU**：
+  md5 `25a8118c` → `0d3016b2`（只有 FPU 那 4 处，不动其它）；备份 `/tmp/v24b_repo_before_fpu.py` 只挡 v24b，
+  v24 的原版见 git HEAD
+- `web/app.py`：顶部 `FPU = float(os.environ.setdefault('GOMOKU_FPU','0.2'))`（**必须在 load_mod_for 之前**，
+  否则模块读到 0 默认）；`_traced_search(..., fpu=)`、`_parallel_mcts_steps(..., fpu=)` 加 FPU，
+  在叶子记 `agent.node_v[s]=v`、UCB 前用 `q_eff`；`/api/mcts_viz` `/api/replay/analyze*` 收 `fpu`（默认=FPU）
+- `web/static/mcts.html`：参数面板加 `FPU` 输入框（`#pFpu`，默认 0.2，`MCTS_DEFAULTS.fpu`），
+  `getParams()`/`load()` 带上 → 配置预设/页面持久化自动含 fpu
+- 对弈（`ai_move`→`mcts_move`→`agent.decide`）、棋力测评（`_agent_search`）走**模块自己的 `search()`**
+  → 只要脚本有 FPU + env 默认 0.2，**无需改代码即生效**
+
+**实测（同一局面：白方必败、黑 (7,4)-(7,7) 四连，400 sims）**
+```
+fpu=0.00  module / traced / par4+VL 三路一致：visited=213   top (7,3)12 (7,8)5
+fpu=0.20  module / traced / par4+VL 三路一致：visited=3     top (7,3)249 (7,8)117 (11,13)33
+fpu=0.50  module / traced / par4+VL 三路一致：visited=1     top (7,3)399
+```
+⇒ 三份实现（训练 use 的 search / /mcts 单线程 traced / 多线程并行+VL）FPU 语义完全一致；
+FPU 把「必败局面乱试全场」压成「只研究最该挡的点」（0 → 0.2 时 visited 213 → 3）。
+
+---
+
 ## 2026-11-28 08:20 ｜ λ 混合：vs = 0.4·qa + 0.6·z
 
 **改了什么**

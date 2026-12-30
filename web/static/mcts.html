@@ -118,6 +118,7 @@ decide 主循环: <span class="mono">while count[s].sum() &lt; sim_count: search
         <label style="font-size:10px;color:#a5b4fc;display:flex;align-items:center;gap:2px" title="并行 MCTS 线程数: >1 启用多线程同树 playout (移植自 gomoku_mcts_lab/tools/parallel_mcts_demo.py)。=1 走原单线程路径, 结果与以前完全一致">线程<input id="pThreads" type="number" min="1" max="16" step="1" value="1" oninput="syncVl()" onchange="syncVl()" style="width:40px;background:#1e293b;color:#a5b4fc;border:1px solid #4338ca;border-radius:4px;padding:1px 4px;font-size:10px"></label>
         <label style="font-size:10px;color:#a5b4fc;display:flex;align-items:center;gap:2px;cursor:pointer" title="虚拟损失 (virtual loss, KataGo 公式): 线程走到某点就给该点挂 VL, Q_eff = Q+(−1−Q)·frac, N_eff = N+vl×3, 让别的线程被掰到别的分支。关掉=不挂 VL(线程会撞同一个最优点)"><input type="checkbox" id="pVl" checked> VL</label>
         <span id="vlNote" style="font-size:10px;color:#64748b"></span>
+        <label style="font-size:10px;color:#34d399;display:flex;align-items:center;gap:2px" title="FPU (first play urgency, 训练 2026-12-30 起同款默认 0.2): 未访问过的子节点 Q 不用 0，而用「父节点自己的 v − FPU」。0 = 老行为（未访问点 Q=0）。改后需重跑模拟">FPU<input id="pFpu" type="number" step="0.05" min="0" max="1" value="0.2" style="width:48px;background:#1e293b;color:#34d399;border:1px solid #047857;border-radius:4px;padding:1px 4px;font-size:10px"></label>
         </div>
         <div id="tempHint" style="font-size:10px;color:#64748b;margin-top:2px"></div>
         <div style="display:flex;gap:4px;margin-top:4px;align-items:center;flex-wrap:wrap">
@@ -1095,7 +1096,7 @@ function renderTopList() {
 }
 
 // ── MCTS 参数面板 (默认值 = 训练配方) ──
-const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03, uctie: true, threads: 1, vl: true};
+const MCTS_DEFAULTS = {c_init: 1.25, c_base: 19652, prior_exploration_fraction: 0.25, dirichlet_alpha: 0.03, uctie: true, threads: 1, vl: true, fpu: 0.2};
 setParams(MCTS_DEFAULTS);
 loadCfgList();
 // 温度偏好持久化 (跟随开关 + 手动值)
@@ -1117,6 +1118,8 @@ function setParams(p) {
   if (th) th.value = (p.threads === undefined ? MCTS_DEFAULTS.threads : p.threads);
   const cbV = document.getElementById('pVl');
   if (cbV) cbV.checked = (p.vl === undefined ? MCTS_DEFAULTS.vl : !!p.vl);
+  const fp = document.getElementById('pFpu');
+  if (fp) fp.value = (p.fpu === undefined ? MCTS_DEFAULTS.fpu : p.fpu);
   syncVl();
 }
 function syncVl() {
@@ -1141,6 +1144,7 @@ function getParams() {
     dirichlet_alpha: parseFloat(document.getElementById('pAlpha').value) ?? MCTS_DEFAULTS.dirichlet_alpha,
     uctie: document.getElementById('pUctie') ? document.getElementById('pUctie').checked : MCTS_DEFAULTS.uctie,
     threads: Math.max(1, Math.min(16, parseInt((document.getElementById('pThreads')||{}).value) || 1)),
+    fpu: (() => { const v = parseFloat((document.getElementById('pFpu')||{}).value); return isNaN(v) ? MCTS_DEFAULTS.fpu : Math.max(0, Math.min(1, v)); })(),
     vl: (Math.max(1, Math.min(16, parseInt((document.getElementById('pThreads')||{}).value) || 1)) > 1) ? true
         : (document.getElementById('pVl') ? document.getElementById('pVl').checked : MCTS_DEFAULTS.vl)
   };
@@ -1262,7 +1266,7 @@ async function load() {
     body: JSON.stringify({sim: sim, stones: myStones, weight: weight,
       c_init: params.c_init, c_base: params.c_base,
       prior_exploration_fraction: params.prior_exploration_fraction,
-      dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie,
+      dirichlet_alpha: params.dirichlet_alpha, uctie: params.uctie, fpu: params.fpu,
       threads: params.threads, vl: params.vl})}).then(d => d.json());
   if (!r.ok) { document.getElementById('meta').textContent = '❌ ' + (r.error || '失败'); return; }
   applyResult(r, weight);

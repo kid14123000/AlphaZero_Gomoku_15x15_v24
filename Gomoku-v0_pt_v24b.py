@@ -58,12 +58,34 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+
+# ── M4 兼容层（2026-11-29）：numpy 2.x 删除了 np.bool8 / np.float_ 等别名，
+#    而 gym 0.26.2 / boardgame2 0.26 仍在用 ⇒ 在 import 之前补回
+try:
+    import numpy as _np_compat
+    for _alias, _target in (("bool8", "bool_"), ("float_", "float64"), ("int0", "intp"),
+                            ("object0", "object_"), ("str0", "str_"), ("unicode_", "str_")):
+        if not hasattr(_np_compat, _alias) and hasattr(_np_compat, _target):
+            setattr(_np_compat, _alias, getattr(_np_compat, _target))
+except Exception:
+    pass
+
 import gym
 
 logging.basicConfig(stream=sys.stdout, level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-logging.info('使用设备: {}'.format(device))
+# v24d-M4 (2026-11-29): 加 Apple MPS 支持。开关 GOMOKU_DEVICE=mps|cuda|cpu，未设置时保持原逻辑
+_dev_pref = os.environ.get('GOMOKU_DEVICE', '').strip().lower()
+_mps_ok = hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
+if _dev_pref == 'mps' and _mps_ok:
+    device = torch.device('mps')
+elif _dev_pref == 'cpu':
+    device = torch.device('cpu')
+else:
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+# AMP：只有 CUDA 有意义；CPU/MPS 用 nullcontext（MPS 上 cuda.amp.autocast 会报错）
+_amp = torch.cuda.amp.autocast() if device.type == 'cuda' else __import__('contextlib').nullcontext()
+logging.info('使用设备: {}（GOMOKU_DEVICE={}，MPS可用={}）'.format(device, _dev_pref or 'unset', _mps_ok))
 
 import boardgame2
 from boardgame2 import BLACK, WHITE
@@ -113,7 +135,7 @@ def _to_planes(batch_1ch, players=None):
             inp[:, 2] = 1.0  # v24: ch2 恒定 1, 无执色信息
         else:
             inp[:, 2] = 1.0  # v24: ch2 恒定 1, 无执色信息
-    x = torch.as_tensor(inp, device=device)
+    x = _T(inp)
     return x[0] if single else x
 
 # ── v2 新参数 ──
@@ -126,6 +148,7 @@ REPLAY_POOL_SIZE = 5       # 保留最近5代数据混合训练
 # 双方随机下 n_open 手（中心加权），评估 |V|；太大则整局丢弃重抽。
 # 我们 value 标度是 [-1,1]（0=均势）；AG 的 win-prob 标度 |V-0.5|<0.1 换算过来是 |V|<0.2。
 # 实测当前网络随机开局 |V| 分布 P50=0.13 P90=0.32 max=0.48 ⇒ 阈值取 0.25（接受约 80%）。
+GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (0=关，老行为)
 OPEN_FILTER = int(os.environ.get('GOMOKU_OPEN_FILTER', '0'))
 OPEN_VTH = float(os.environ.get('GOMOKU_OPEN_VTH', '0.25'))
 OPEN_VTH_STEP = float(os.environ.get('GOMOKU_OPEN_VTH_STEP', '0.02'))
@@ -141,6 +164,7 @@ BAL3_STEP = int(os.environ.get('GOMOKU_BAL3_STEP', '2'))  # step 0 起：2 = 要
 BAL3_VTH = float(os.environ.get('GOMOKU_BAL3_VTH', '0.35'))
 BAL3_TRIES = int(os.environ.get('GOMOKU_BAL3_TRIES', '3'))
 BAL3_TOPK = int(os.environ.get('GOMOKU_BAL3_TOPK', '20'))  # 只在 policy 前 K 手里挑均衡着
+MCTS_THREADS = int(os.environ.get('GOMOKU_MCTS_THREADS', '1'))  # v24e: 叶子并行 MCTS 线程数(1=原单线程)
 
 # ── v24e: value 软标签（Q 标签，默认关）──
 # 历史：v33(2026-09-05) 引入 search_q，v34/v35/v36 一路继承（v36 config 写死 value_target='search_q'）。
@@ -227,11 +251,22 @@ class AlphaZeroNet(nn.Module):
 
 
 def to_tensor(x):
-    return torch.as_tensor(np.asarray(x, dtype=np.float32), device=device).unsqueeze(1)
+    return _T(np.asarray(x, dtype=np.float32)).unsqueeze(1)
 
 
 def to_numpy(x):
     return x.detach().cpu().numpy()
+
+
+def _T(arr):
+    """v24d-M4 (2026-11-29): MPS 上 torch.as_tensor(x, device='mps') 会卡死在 mps_copy_，
+    改为先建 CPU 张量再 .to(device)。非 MPS 设备行为完全不变。"""
+    if device.type == 'mps':
+        try:
+            return torch.as_tensor(arr).to(device)
+        except Exception:
+            return torch.as_tensor(np.ascontiguousarray(arr)).to(device)
+    return torch.as_tensor(arr, device=device)
 
 
 # ─────────────────────────────────────────────
@@ -303,6 +338,28 @@ class AlphaZeroAgent:
             {'params': bn_params, 'weight_decay': 0.0},
             {'params': other_params, 'weight_decay': 1e-4},
         ], lr=lr)
+        # ── KL 自适应学习率（2026-12-06，移植 junxiaosong v4 的 PPO 式控制）──
+        self.kl_enabled = os.environ.get('GOMOKU_KL', '1') != '0'
+        self.kl_targ = 0.02
+        # 阈值可环境变量覆盖；默认观察模式（不早停/不动 lr），实测 1~2 代后再定
+        self.kl_stop = float(os.environ.get('GOMOKU_KL_STOP', '999'))
+        self.kl_adj_hi = float(os.environ.get('GOMOKU_KL_HI', '999'))
+        self.kl_adj_lo = float(os.environ.get('GOMOKU_KL_LO', '-1'))
+        self._kl_trace = []
+        self.base_lr = lr
+        self.lr_state_path = os.environ.get(
+            'GOMOKU_LR_STATE', os.path.expanduser('~/v24d_m4/lr_multiplier.json'))
+        self.lr_multiplier = 1.0
+        try:
+            if os.path.exists(self.lr_state_path):
+                with open(self.lr_state_path) as _f:
+                    self.lr_multiplier = float(json.load(_f).get('lr_multiplier', 1.0))
+                logging.info('恢复 lr_multiplier=%.3f <- %s'
+                             % (self.lr_multiplier, self.lr_state_path))
+        except Exception as _e:
+            logging.warning('lr_multiplier 读取失败, 用 1.0: %s' % _e)
+        for _g in self.optimizer.param_groups:
+            _g['lr'] = self.base_lr * self.lr_multiplier
         self.scaler = torch.cuda.amp.GradScaler() if torch.cuda.is_available() else None
         # v19 (2026-08-26, Kimi 三步走): 阶段1 冻结主干+Policy, 只训新 Value 头
         self.freeze_policy_only = False
@@ -330,6 +387,8 @@ class AlphaZeroAgent:
         self.policy = {}
         self.valid = {}
         self.winner = {}
+        self._vcount = {}
+        self.node_v = {}
 
     @torch.inference_mode()
     def predict_inference(self, board_batch, last_moves=None, players=None):
@@ -357,8 +416,8 @@ class AlphaZeroAgent:
             for i, lm in enumerate(last_moves):
                 if lm is not None:
                     inp[i, 3, int(lm[0]), int(lm[1])] = 1.0
-        tensor = torch.as_tensor(inp, device=device)
-        with torch.cuda.amp.autocast():
+        tensor = _T(inp)
+        with _amp:
             p, v = self.net(tensor)
         return to_numpy(p.float()), to_numpy(v.float())
 
@@ -442,8 +501,12 @@ class AlphaZeroAgent:
             nv /= nv.sum()
             self.policy[s] = (1. - self.prior_exploration_fraction) * self.policy[s] \
                              + self.prior_exploration_fraction * nv
-        for _ in range(self.sim_count):
-            self.search(canonical_board, prior_noise=False, last_move=last_move, player=player)
+        if MCTS_THREADS > 1:
+            _par_mcts(self, canonical_board, self.sim_count, MCTS_THREADS,
+                      last_move=last_move, player=player)
+        else:
+            for _ in range(self.sim_count):
+                self.search(canonical_board, prior_noise=False, last_move=last_move, player=player)
         prob = self.count[s] / self.count[s].sum()
 
         # ── v2: 开局中心约束 ──
@@ -535,6 +598,9 @@ class AlphaZeroAgent:
             dfs_aug.append(d)
         df = pd.concat(dfs_aug).reset_index(drop=True)
         losses = {'policy_loss': [], 'value_loss': [], 'total_loss': []}
+        kl_gen = 0.0
+        n_batch = 0
+        self._kl_trace = []
         for batch in range(self.batches):
             indices = np.random.choice(len(df), size=self.batch_size)
             players, boards, probs, winners = (
@@ -582,16 +648,25 @@ class AlphaZeroAgent:
             vs = np.concatenate(vs_aug)
 
             probs = probs.astype(np.float32)   # v24b-fix: 同上
-            x = torch.as_tensor(inp, device=device)
-            with torch.cuda.amp.autocast():
+            x = _T(inp)
+            if self.kl_enabled:
+                # 更新前的策略：走 eval（train 模式 BN 用批统计量，与 eval 差很多）
+                with torch.no_grad():
+                    self.net.eval()
+                    _p0, _ = self.net(x)
+                    self.net.train()
+                _bs0 = _p0.shape[0]
+                _bd0 = int(math.sqrt(_p0.shape[1]))
+                old_logp = _p0.reshape(_bs0, _bd0, _bd0)
+            with _amp:
                 pred_p, pred_v = self.net(x)
                 # pred_p: (batch, 225) → reshape为 (batch, 15, 15) 与 probs 对齐
                 bs = pred_p.shape[0]
                 board_sz = int(math.sqrt(pred_p.shape[1]))
                 pred_p_b = pred_p.reshape(bs, board_sz, board_sz)
-                policy_loss = -(torch.as_tensor(probs, device=device) *
+                policy_loss = -(_T(probs) *
                                 pred_p_b).sum(dim=(1, 2)).mean()
-                value_loss = F.mse_loss(pred_v, torch.as_tensor(vs, device=device))
+                value_loss = F.mse_loss(pred_v, _T(vs))
                 total_loss = policy_loss + value_loss
             if self.scaler is not None:
                 self.scaler.scale(total_loss).backward()
@@ -606,7 +681,40 @@ class AlphaZeroAgent:
             losses['policy_loss'].append(policy_loss.item())
             losses['value_loss'].append(value_loss.item())
             losses['total_loss'].append(total_loss.item())
+            if self.kl_enabled:
+                with torch.no_grad():
+                    self.net.eval()
+                    _p2, _ = self.net(x)
+                    self.net.train()
+                _new_logp = _p2.reshape(_bs0, _bd0, _bd0)
+                kl_b = float((old_logp.exp() * (old_logp - _new_logp)).sum(dim=(1, 2)).mean().item())
+                kl_gen += kl_b
+                n_batch += 1
+                self._kl_trace.append(round(kl_b, 4))
+                if kl_gen > self.kl_stop:
+                    logging.info('KL 早停: 累计 %.4f > %.2f, 本代只做 %d/%d 个 batch'
+                                 % (kl_gen, self.kl_stop, n_batch, self.batches))
+                    break
 
+        if n_batch == 0:
+            n_batch = self.batches
+        if kl_gen > self.kl_adj_hi and self.lr_multiplier > 0.1:
+            self.lr_multiplier = max(0.1, self.lr_multiplier / 1.5)
+        elif kl_gen < self.kl_adj_lo and self.lr_multiplier < 10:
+            self.lr_multiplier = min(10.0, self.lr_multiplier * 1.5)
+        for _g in self.optimizer.param_groups:
+            _g['lr'] = self.base_lr * self.lr_multiplier
+        try:
+            with open(self.lr_state_path, 'w') as _f:
+                json.dump({'lr_multiplier': self.lr_multiplier, 'kl_gen': kl_gen,
+                           'batches_done': n_batch}, _f)
+        except Exception as _e:
+            logging.warning('lr_multiplier 落盘失败: %s' % _e)
+        logging.info('KL: 本代累计=%.4f (batches=%d/%d, 每batch=%s) -> lr_multiplier=%.3f'
+                     % (kl_gen, n_batch, self.batches,
+                        ','.join('%.3f' % v for v in self._kl_trace[:12]) +
+                        ('...' if len(self._kl_trace) > 12 else ''),
+                        self.lr_multiplier))
         self.reset_mcts()
         result = {}
         if losses['policy_loss']:
@@ -615,6 +723,9 @@ class AlphaZeroAgent:
             result['value_loss'] = sum(losses['value_loss']) / len(losses['value_loss'])
         if losses['total_loss']:
             result['total_loss'] = sum(losses['total_loss']) / len(losses['total_loss'])
+        result['kl_gen'] = kl_gen
+        result['batches_done'] = n_batch
+        result['lr_multiplier'] = self.lr_multiplier
         return result
 
     def search(self, board, prior_noise=False, last_move=None, player=None):
@@ -647,6 +758,7 @@ class AlphaZeroAgent:
                 total_masked_pi = np.sum(masked_pi)
             self.policy[s] = masked_pi / total_masked_pi
             self.valid[s] = valid
+            self.node_v[s] = v
             return v
 
         count_sum = self.count[s].sum()
@@ -663,7 +775,10 @@ class AlphaZeroAgent:
                     self.prior_exploration_fraction * noise
         else:
             prior = self.policy[s]
-        ub = np.where(self.valid[s], self.q[s] + coef * prior, np.nan)
+        q_eff = self.q[s]
+        if GOMOKU_FPU > 0.0:
+            q_eff = np.where(self.count[s] == 0, self.node_v.get(s, 0.0) - GOMOKU_FPU, q_eff)
+        ub = np.where(self.valid[s], q_eff + coef * prior, np.nan)
         _ubf = ub.reshape(-1)
         _mx = np.nanmax(_ubf)
         _cand = np.where(_ubf >= _mx)[0]
@@ -694,6 +809,102 @@ class AlphaZeroAgent:
 # ─────────────────────────────────────────────
 # 自我对弈（v2: temperature 调度 + 开局约束）
 # ─────────────────────────────────────────────
+def _par_mcts(agent, root, sims, n_threads, last_move=None, player=None):
+    """v24e: 叶子并行 MCTS（多线程 + virtual loss 用独立 _vcount 数组）"""
+    import threading
+    lock = threading.Lock()
+    VL = 1.0
+
+    def select_leaf(board, pl, lm):
+        path = []
+        while True:
+            s = board.tobytes()
+            if s not in agent.winner:
+                agent.winner[s] = agent.env.get_winner((board, BLACK))
+            w = agent.winner[s]
+            if w is not None:
+                return path, w
+            if s not in agent.policy:
+                pis, vs = agent.predict(board[np.newaxis],
+                                        last_moves=np.array([lm]) if lm is not None else None,
+                                        players=pl)
+                pi = np.exp(np.asarray(pis[0]))
+                if pi.shape != board.shape:
+                    pi = pi.reshape(board.shape)
+                v = float(np.asarray(vs[0]).reshape(-1)[0])
+                valid = (board == 0).astype(np.float32)
+                masked_pi = pi * valid
+                tot = np.sum(masked_pi)
+                if tot <= 0:
+                    masked_pi = valid
+                    tot = np.sum(masked_pi)
+                with lock:
+                    if s not in agent.policy:
+                        agent.policy[s] = masked_pi / tot
+                        agent.valid[s] = valid
+                    agent.node_v[s] = v
+                return path, v
+            with lock:
+                c = agent.count[s]
+                vc = agent._vcount.get(s)
+                if vc is None:
+                    vc = np.zeros(c.shape, np.float32)
+                    agent._vcount[s] = vc
+                q = agent.q[s]
+                n_eff = c + vc
+                tot_eff = float(n_eff.sum())
+                coef = (agent.c_init + np.log1p((1 + tot_eff) / agent.c_base)) * \
+                       math.sqrt(tot_eff) / (1. + n_eff)
+                q_eff = (q * c - VL * vc) / np.maximum(n_eff, 1e-9)
+                if GOMOKU_FPU > 0.0:
+                    q_eff = np.where((c == 0) & (vc == 0),
+                                     agent.node_v.get(s, 0.0) - GOMOKU_FPU, q_eff)
+                prior = agent.policy[s]
+                ub = np.where(agent.valid[s], q_eff + coef * prior, np.nan)
+            _ubf = ub.reshape(-1)
+            _mx = np.nanmax(_ubf)
+            _cand = np.where(_ubf >= _mx)[0]
+            if len(_cand) > 1:
+                _pp = prior.reshape(-1)
+                loc_idx = int(_cand[np.argmax(_pp[_cand])])
+            else:
+                loc_idx = int(_cand[0])
+            location = np.unravel_index(loc_idx, board.shape)
+            with lock:
+                agent._vcount[s][location] += 1
+            path.append((s, location))
+            (nb, npl), _, _, _ = agent.env.next_step((board, BLACK), np.array(location))
+            board = npl * nb
+            pl = -pl
+            lm = location
+
+    def backup(path, v):
+        with lock:
+            for s, a in reversed(path):
+                v = -v
+                agent._vcount[s][a] -= 1
+                agent.count[s][a] += 1
+                agent.q[s][a] += (v - agent.q[s][a]) / agent.count[s][a]
+
+    idx = [0]
+    cl = threading.Lock()
+
+    def work():
+        while True:
+            with cl:
+                if idx[0] >= sims:
+                    return
+                idx[0] += 1
+            path, v = select_leaf(root, player, last_move)
+            backup(path, v)
+
+    ths = [threading.Thread(target=work) for _ in range(n_threads)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+
+
 def _gen_filtered_opening(env, agent):
     """v24c: 生成一段"均衡"随机开局。
 
@@ -943,6 +1154,12 @@ def save_checkpoint(agent, iteration, config):
     torch.save(save_net.state_dict(), WEIGHTS_PATH)
     history_path = os.path.join(CHECKPOINT_DIR, f'weights_it{iteration}_v24.pt')  # v24 标识后缀
     torch.save(save_net.state_dict(), history_path)
+    # 2026-12-26: 连 optimizer(Adam 矩)一起存 → 重启后 KL 尖峰(每batch KL 0.49→0.02 的瞬态)不再出现
+    try:
+        torch.save(agent.optimizer.state_dict(),
+                   os.path.join(CHECKPOINT_DIR, 'optimizer_state.pt'))
+    except Exception as e:
+        logging.warning('optimizer 状态保存失败: {}'.format(e))
     hash_config = {k: v for k, v in config.items() if k != 'losses'}
     metadata = {
         'iteration': iteration + 1,
@@ -981,6 +1198,14 @@ def load_checkpoint(agent, config):
     else:
         agent.net.load_state_dict(state_dict, strict=False)
         agent.net.to(device)
+    # 2026-12-26: 恢复 optimizer 状态（旧档没有此文件 → 退回原行为）
+    _op = os.path.join(CHECKPOINT_DIR, 'optimizer_state.pt')
+    if os.path.exists(_op):
+        try:
+            agent.optimizer.load_state_dict(torch.load(_op, map_location='cpu'))
+            logging.info('已恢复 optimizer 状态 (Adam momentum)')
+        except Exception as e:
+            logging.warning('optimizer 状态加载失败 (忽略): {}'.format(e))
     agent.reset_mcts()
     iteration = metadata.get('iteration', -1)
     logging.info('已从 v2 检查点恢复 (上次训练到 iteration {})'.format(iteration))
@@ -1508,6 +1733,9 @@ def train(config=None):
             _stopf = os.path.join(WORKER_DIR, 'stop_iter{}'.format(iteration))
             if _dynamic and os.path.exists(_stopf):
                 os.remove(_stopf)          # 清掉上一代残留，避免工兵立刻退出
+            _stall_t = time.time()
+            _last_n = -1
+            _stall_limit = float(os.environ.get('GOMOKU_STALL_TIMEOUT', '600'))
             while True:
                 done = sorted(glob.glob(worker_game_pattern))
                 if len(done) >= expected:
@@ -1515,6 +1743,17 @@ def train(config=None):
                         with open(_stopf, 'w') as _f:
                             _f.write('stop')
                         time.sleep(3)      # 给正在跑的工兵收尾
+                    break
+                if len(done) != _last_n:
+                    _last_n = len(done)
+                    _stall_t = time.time()
+                elif time.time() - _stall_t > _stall_limit:
+                    logging.warning(
+                        '等待超时: {:.0f} 分钟无新增局 ({}/{}), 带现有数据继续'
+                        .format((time.time() - _stall_t) / 60.0, len(done), expected))
+                    if _dynamic:
+                        with open(_stopf, 'w') as _f:
+                            _f.write('stop')
                     break
                 logging.info('等待工兵: {}/{}局已到{}'.format(
                     len(done), expected, ' [动态]' if _dynamic else ''))
@@ -1569,8 +1808,11 @@ def train(config=None):
         policy_loss = loss_info.get('policy_loss', 0)
         value_loss = loss_info.get('value_loss', 0)
         total_loss = loss_info.get('total_loss', 0)
-        logging.info('训练 {}: 学习完成  policy_loss={:.4f}  value_loss={:.4f}  total={:.4f}'.format(
-            iteration, policy_loss, value_loss, total_loss))
+        logging.info('训练 {}: 学习完成  policy_loss={:.4f}  value_loss={:.4f}  total={:.4f}'
+                     '  kl={:.4f}  batches={}/{}  lr_mult={:.3f}'.format(
+                         iteration, policy_loss, value_loss, total_loss,
+                         loss_info.get('kl_gen', 0.0), loss_info.get('batches_done', 0),
+                         agent.batches, loss_info.get('lr_multiplier', 1.0)))
 
         # 存档
         config['losses'] = config.get('losses', {})
@@ -1578,6 +1820,9 @@ def train(config=None):
             'policy_loss': round(policy_loss, 4),
             'value_loss': round(value_loss, 4),
             'total_loss': round(total_loss, 4),
+            'kl_gen': round(loss_info.get('kl_gen', 0.0), 4),
+            'batches_done': loss_info.get('batches_done', 0),
+            'lr_multiplier': round(loss_info.get('lr_multiplier', 1.0), 4),
         }
         save_checkpoint(agent, iteration, config)
 

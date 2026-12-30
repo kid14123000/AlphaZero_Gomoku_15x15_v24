@@ -13,6 +13,16 @@ from flask import Flask, request, jsonify, send_from_directory, make_response, r
 from functools import wraps
 import time
 
+# ── FPU (First Play Urgency) ★ 2026-12-30 ──
+# 训练侧 2026-12-30 起默认 FPU（run.sh: export GOMOKU_FPU=0.2）:
+#   未访问的子节点 Q 不是 0，而是「父节点自己的 v − FPU」
+#   （Gomoku-v0_pt_v24b.py search(): np.where(count[s]==0, node_v[s]-GOMOKU_FPU, q[s])）
+#   动机: 未访问点默认 Q=0（=均势）会让 value 判下风时的先验被低估/饿死；
+#         用父节点 v 减一个紧迫度 → 子点先验一致、仍略悲观（宁可选已看过的）
+# ⚠️ 训练脚本在 import 时读 GOMOKU_FPU 存成模块全局 → 必须在 load_mod_for() 之前设好
+#   （可用环境变量覆盖：GOMOKU_FPU=0 关 / GOMOKU_FPU=0.5 强）
+FPU = float(os.environ.setdefault('GOMOKU_FPU', '0.2'))
+
 app = Flask(__name__, static_folder='static')
 
 # ── 访问密码 ──
@@ -2370,12 +2380,14 @@ def _paper_search(agent, canonical, player=None, sim=800, pef=None, last_move=No
         _agent_search(agent, canonical, player=player, last_move=last_move)
 
 
-def _traced_search(agent, board, prior_noise, path, player=None, last_move=None, uctie=False):
+def _traced_search(agent, board, prior_noise, path, player=None, last_move=None, uctie=False, fpu=0.0):
     """追踪版 MCTS search（复制 v6 search 逻辑 + 记录递归路径）。
     board = canonical (当前玩家视角). path 记录: node(选点)/leaf(predict v)/terminal(终局)
     player: 当前层绝对颜色 (v18 ch2 需要); None 默认黑 (兼容旧版)
     uctie: 2026-12-19 训练代码同款 —— UCB 打平时按 prior(policy) 取最大，
            而不是 np.nanargmax 取索引 0（索引 0 = (0,0) = A15）
+    fpu: 2026-12-30 训练代码同款 First Play Urgency —— 未访问子节点 Q = 父节点 v(node_v[s]) − fpu
+         （0 = 老行为：未访问点 Q=0）
     返回 (v, 是否叶子)"""
     import numpy as np
     s = board.tobytes()
@@ -2402,6 +2414,12 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None,
             total_masked = np.sum(masked)
         agent.policy[s] = masked / total_masked
         agent.valid[s] = valid
+        # ★ 2026-12-30 FPU: 记下本节点的 v（= 下一层未访问子节点的 Q 基准）
+        if fpu > 0.0:
+            _nv = getattr(agent, 'node_v', None)
+            if _nv is None:
+                agent.node_v = _nv = {}
+            _nv[s] = v
         path.append({'type': 'leaf', 'depth': len(path), 'v': round(v, 4)})
         return v, True
     # ── 内部节点: UCB 选点, 递归深入 ──
@@ -2419,6 +2437,11 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None,
     else:
         prior = agent.policy[s]
     ub = np.where(agent.valid[s], agent.q[s] + coef * prior, np.nan)
+    if fpu > 0.0:
+        # ★ 2026-12-30 训练代码同款 First Play Urgency
+        _nv = getattr(agent, 'node_v', None) or {}
+        q_eff = np.where(agent.count[s] == 0, _nv.get(s, 0.0) - fpu, agent.q[s])
+        ub = np.where(agent.valid[s], q_eff + coef * prior, np.nan)
     if uctie:
         # 2026-12-19 训练代码同款: UCB 并列时按 prior 取最大 (见 Gomoku-v0_pt_v24b.py search())
         _ubf = ub.reshape(-1)
@@ -2440,7 +2463,7 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None,
     # ★ 递归下去时 plane3 = 刚选的这一手 (子局面的真实"上一手") (2026-09-27)
     next_v, _ = _traced_search(agent, next_canonical, prior_noise, path,
                                player=-player if player is not None else None,
-                               last_move=(int(location[0]), int(location[1])), uctie=uctie)
+                               last_move=(int(location[0]), int(location[1])), uctie=uctie, fpu=fpu)
     v = next_player * next_v
     # ── 回溯: 更新挂起局面的 MCTS 参数 q 和 count ──
     agent.count[s][location] += 1
@@ -2470,7 +2493,7 @@ _PVL_FLOOR = 0.25
 
 
 def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
-                         threads=4, vl=True, uctie=True):
+                         threads=4, vl=True, uctie=True, fpu=0.0):
     """N 线程同树 playout + VL（虚拟损失）。返回 (steps, stats)
 
     ★ 2026-12-26: 用户要求 —— 多线程必须开 VL（不开会严重撞车）。
@@ -2537,9 +2560,20 @@ def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
                         frac = wv / (wv + np.maximum(_PVL_FLOOR, na))
                         qa = qa + (-1.0 - qa) * frac          # U_worst = -1 (value 头 ±1)
                         na = na + wv
+                        if fpu > 0.0:
+                            # ★ 2026-12-30 FPU（训练 _par_mcts 同款）: 未访问且无 VL 挂起的子节点
+                            #   Q = 父节点 v − FPU
+                            _unv = (cnt == 0) & (wa == 0)
+                            qa = np.where(_unv,
+                                          (getattr(agent, 'node_v', None) or {}).get(s, 0.0) - fpu,
+                                          qa)
                         ub = np.where(valid, qa + (coef0 / (1.0 + na)) * prior, np.nan)
                     else:
                         qa = np.asarray(agent.q[s]).reshape(-1)
+                        if fpu > 0.0:
+                            qa = np.where(cnt == 0,
+                                          (getattr(agent, 'node_v', None) or {}).get(s, 0.0) - fpu,
+                                          qa)
                         ub = np.where(valid, qa + (coef0 / (1.0 + cnt)) * prior, np.nan)
                     if uctie:
                         mx = np.nanmax(ub)
@@ -2601,6 +2635,11 @@ def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
                         if ls not in agent.policy:
                             agent.policy[ls] = masked / tot
                             agent.valid[ls] = valid2
+                        if fpu > 0.0:
+                            _nv = getattr(agent, 'node_v', None)
+                            if _nv is None:
+                                agent.node_v = _nv = {}
+                            _nv[ls] = v_leaf
                         evaluating.discard(ls)
                         st['evals'] += 1
                         path_log.append({'type': 'leaf', 'depth': len(path_log),
@@ -2711,6 +2750,8 @@ def api_mcts_viz():
         t_agent.dirichlet_alpha = float(data.get('dirichlet_alpha', 0.03))
         # 2026-12-19 uctie 开关: UCB 并列时按 prior 取最大 (训练代码 12-19 起默认开)
         uctie = bool(data.get('uctie', True))
+        # ★ 2026-12-30 FPU: 未访问子节点 Q = 父节点 v − fpu（默认 = 训练侧 0.2；0 = 老行为）
+        _fpu = float(data.get('fpu', FPU))
         sd = torch.load(wpath, map_location=mod.device)
         t_agent.net.load_state_dict(sd)
         t_agent.net.to(mod.device)
@@ -2744,7 +2785,7 @@ def api_mcts_viz():
             #   steps 形状与单线程一致 → 下游所有面板（回放/路线词频/PV/偏离）照常
             #   ⚠️ 结果带线程调度随机性（同配置两次跑可能不同）—— 这正是要看的东西
             steps, _pstats = _parallel_mcts_steps(t_agent, canonical, player, _lm_m,
-                                                 sim, threads=_threads, vl=_vl, uctie=uctie)
+                                                 sim, threads=_threads, vl=_vl, uctie=uctie, fpu=_fpu)
             for stp in steps:
                 fd = 0
                 for pnode in reversed(stp['path']):
@@ -2757,7 +2798,8 @@ def api_mcts_viz():
         else:
             for i in range(sim):
                 path = []
-                _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m, uctie=uctie)
+                _traced_search(t_agent, canonical, False, path, player=player, last_move=_lm_m,
+                               uctie=uctie, fpu=_fpu)
                 # 本次模拟最终深度 = 末尾 leaf/terminal 节点的 depth+1 (1基层数)
                 final_depth = 0
                 for pnode in reversed(path):
@@ -3716,7 +3758,7 @@ def _save_analysis_records(recs):
     os.replace(tmp, ANALYSIS_FILE)
 
 
-def _run_analysis(pos_name, stones, weight, sim, threads=1, vl=True, uctie=True):
+def _run_analysis(pos_name, stones, weight, sim, threads=1, vl=True, uctie=True, fpu=None):
     """后台线程: 逐局面(落子前)用所选权重 MCTS sim 次。
     同时输出两种 qa (2026-09-10 用户: 要最高棋力口径):
       actual_qa: 棋谱实际落子点 Q (评估棋谱那手好坏)
@@ -3754,7 +3796,8 @@ def _run_analysis(pos_name, stones, weight, sim, threads=1, vl=True, uctie=True)
             _lm_r = _lm_of(stones[:k])
             if threads and threads > 1:
                 # ★ 并行 MCTS（同 mcts 页 / _parallel_mcts_steps: 多线程同树 + VL）
-                _parallel_mcts_steps(agent, canon, v, _lm_r, sim, threads=threads, vl=vl, uctie=uctie)
+                _parallel_mcts_steps(agent, canon, v, _lm_r, sim, threads=threads, vl=vl, uctie=uctie,
+                                     fpu=(FPU if fpu is None else fpu))
             else:
                 for _ in range(sim):
                     _agent_search(agent, canon, player=v, last_move=_lm_r)
@@ -3855,6 +3898,7 @@ def api_analysis_start():
     _threads = max(1, min(int(data.get('threads', 1) or 1), 16))
     _vl = bool(data.get('vl', True))
     _uctie = bool(data.get('uctie', True))
+    _fpu_an = float(data.get('fpu', FPU))
     ANALYSIS_STATE.update({'running': True, 'pos_name': pos_name, 'weight': weight, 'sim': sim,
                            'threads': _threads, 'vl': _vl,
                            'total': n, 'done': 0, 'error': None, 'cancel': False})
@@ -3896,6 +3940,7 @@ def api_analysis_probe():
     _threads = max(1, min(int(data.get('threads', 1) or 1), 16))
     _vl = True if _threads > 1 else bool(data.get('vl', True))
     _uctie = bool(data.get('uctie', True))
+    _fpu_p = float(data.get('fpu', FPU))
     stones = data.get('stones') or []
     if not weight:
         return jsonify({'ok': False, 'error': '需要权重'})
@@ -3925,7 +3970,7 @@ def api_analysis_probe():
             # ★ 并行 MCTS（N 线程同树 + VL）—— 与 /api/mcts_viz 的 threads>1 同一实现
             _steps, _pstats = _parallel_mcts_steps(
                 agent, canon, player, _lm_p, sim,
-                threads=_threads, vl=_vl, uctie=_uctie)
+                threads=_threads, vl=_vl, uctie=_uctie, fpu=_fpu_p)
         else:
             for _ in range(sim):
                 _agent_search(agent, canon, player=player, last_move=_lm_p)

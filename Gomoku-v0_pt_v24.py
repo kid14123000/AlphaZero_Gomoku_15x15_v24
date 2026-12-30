@@ -121,6 +121,7 @@ TEMP_HIGH_MOVES = 16       # 前16手 temperature=1 (2026-08-23 用户拍板: 15
 TEMP_LOW_MOVES = 10        # 保留定义(不再使用, 旧调度废弃)
 DIRICHLET_ALPHA = 0.03     # v2: 固定0.03 (v1是 1/N ≈ 0.0045)
 REPLAY_POOL_SIZE = 5       # 保留最近5代数据混合训练
+GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (0=关，老行为)
 
 # ─────────────────────────────────────────────
 # 网络（与 v1 相同）
@@ -274,6 +275,7 @@ class AlphaZeroAgent:
         self.policy = {}
         self.valid = {}
         self.winner = {}
+        self.node_v = {}
 
     @torch.inference_mode()
     def predict_inference(self, board_batch, last_moves=None, players=None):
@@ -529,6 +531,7 @@ class AlphaZeroAgent:
                 total_masked_pi = np.sum(masked_pi)
             self.policy[s] = masked_pi / total_masked_pi
             self.valid[s] = valid
+            self.node_v[s] = v
             return v
 
         count_sum = self.count[s].sum()
@@ -545,7 +548,10 @@ class AlphaZeroAgent:
                     self.prior_exploration_fraction * noise
         else:
             prior = self.policy[s]
-        ub = np.where(self.valid[s], self.q[s] + coef * prior, np.nan)
+        q_eff = self.q[s]
+        if GOMOKU_FPU > 0.0:
+            q_eff = np.where(self.count[s] == 0, self.node_v.get(s, 0.0) - GOMOKU_FPU, q_eff)
+        ub = np.where(self.valid[s], q_eff + coef * prior, np.nan)
         # 2026-12-19 uctie: UCB 平局按 prior 取最大（原来 nanargmax 取索引 0 → A15）
         #   与 Gomoku-v0_pt_v24b.py search() 同口径；web 各页默认走这条
         _ubf = ub.reshape(-1)
