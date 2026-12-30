@@ -33,4 +33,5 @@ web/positions.json.before_lab
 
 # 运行时结果与备份文件不入库
 web/quiz_results.json
+web/analysis_records.json
 *.bak_*
