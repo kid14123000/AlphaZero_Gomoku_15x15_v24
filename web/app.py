@@ -2691,7 +2691,7 @@ def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
     stats = dict(st)
     stats.update({'ms': round(dt * 1000, 1),
                   'sim_per_s': round(sim / max(dt, 1e-9), 1),
-                  'threads': threads, 'vl': bool(vl)})
+                  'threads': threads, 'vl': bool(vl), 'fpu': float(fpu)})
     return steps, stats
 
 
@@ -3972,8 +3972,18 @@ def api_analysis_probe():
                 agent, canon, player, _lm_p, sim,
                 threads=_threads, vl=_vl, uctie=_uctie, fpu=_fpu_p)
         else:
-            for _ in range(sim):
-                _agent_search(agent, canon, player=player, last_move=_lm_p)
+            # ★ 2026-12-30 FPU 双路径一致：单线程路径走网络模块全局 GOMOKU_FPU（agent.search 内读取），
+            #   所以按请求的 _fpu_p 临时改模块全局，跑完还原 —— 否则 fpu=0 的对照实验在单线程下无效。
+            _fpu_mod = _mod_cache.get(getattr(agent, 'version', ''))
+            _old_fpu = getattr(_fpu_mod, 'GOMOKU_FPU', None) if _fpu_mod is not None else None
+            if _fpu_mod is not None and _old_fpu is not None:
+                _fpu_mod.GOMOKU_FPU = float(_fpu_p)
+            try:
+                for _ in range(sim):
+                    _agent_search(agent, canon, player=player, last_move=_lm_p)
+            finally:
+                if _fpu_mod is not None and _old_fpu is not None:
+                    _fpu_mod.GOMOKU_FPU = _old_fpu
         sbytes = canon.tobytes()
         cnt = agent.count.get(sbytes); qtab = agent.q.get(sbytes)
         if cnt is None or qtab is None:
@@ -3993,7 +4003,7 @@ def api_analysis_probe():
         best = top[0] if top else None
         return jsonify({'ok': True, 'player': int(player), 'sim': sim,
                         'weight': weight, 'best': best, 'top': top,
-                        'threads': _threads, 'vl': _vl,
+                        'threads': _threads, 'vl': _vl, 'fpu': _fpu_p,
                         'parallel': _pstats,
                         'stones': [{'r': int(s['r']), 'c': int(s['c']), 'v': int(s['v'])} for s in stones]})
     except Exception as e:

@@ -93,6 +93,19 @@ def rebuild_index():
     return rc == 0
 
 
+def sync_weights():
+    """把 ~/pk_v24c 里的里程碑权重 (weights_v24d_it2<N>.pt) 补进 ckpt 目录。
+
+    与 pull_once 同频跑：idle_eval_m4 每代都会留一份 farm 的 weights.pt 快照，
+    web 只认 weights_it<N>_v24.pt 这种命名。无新增时脚本只打一行「待补 0」。
+    """
+    rc, out = sh([PY_V4, os.path.join(PROJ, 'scripts', 'sync_pk_weights.py')], 600)
+    last = (out or '').strip().splitlines()[-1:] or ['']
+    if '待补 0' not in (out or ''):
+        log('weights sync rc=%s :: %s' % (rc, last[0]))
+    return rc == 0
+
+
 def main():
     once = '--once' in sys.argv
     loop_s = 600
@@ -103,6 +116,7 @@ def main():
             n = pull_once()
             if n:
                 rebuild_index()
+            sync_weights()
         except Exception as e:
             log('ERR %r' % (e,))
         if once:
