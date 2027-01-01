@@ -90,6 +90,25 @@ logging.info('使用设备: {}（GOMOKU_DEVICE={}，MPS可用={}）'.format(devi
 import boardgame2
 from boardgame2 import BLACK, WHITE
 
+# ── 快胜负判定（2027-01-01）: numpy 版，等价 boardgame2.KInARowEnv.get_winner((b, BLACK)) ──
+# 原实现逐格点扫描（225格×2色×4方向+is_index 小函数）= 4.3 ms/次、占 decide 的 19%
+# 这里做 4 方向滑窗与（1=当前玩家, -1=对手），全 numpy → 75 us/次 (58×)
+def _fast_get_winner(b):
+    for p in (1, -1):
+        m = (b == p)
+        if (m[:, :-4] & m[:, 1:-3] & m[:, 2:-2] & m[:, 3:-1] & m[:, 4:]).any():
+            return p
+        if (m[:-4, :] & m[1:-3, :] & m[2:-2, :] & m[3:-1, :] & m[4:, :]).any():
+            return p
+        if (m[:-4, :-4] & m[1:-3, 1:-3] & m[2:-2, 2:-2] & m[3:-1, 3:-1] & m[4:, 4:]).any():
+            return p
+        if (m[:-4, 4:] & m[1:-3, 3:-1] & m[2:-2, 2:-2] & m[3:-1, 1:-3] & m[4:, :-4]).any():
+            return p
+    if (b == 0).any():
+        return None
+    return 0
+
+
 # ─────────────────────────────────────────────
 # 版本标识（v1 的存档/恢复不通用，避免误恢复）
 # ─────────────────────────────────────────────
@@ -148,7 +167,7 @@ REPLAY_POOL_SIZE = 5       # 保留最近5代数据混合训练
 # 双方随机下 n_open 手（中心加权），评估 |V|；太大则整局丢弃重抽。
 # 我们 value 标度是 [-1,1]（0=均势）；AG 的 win-prob 标度 |V-0.5|<0.1 换算过来是 |V|<0.2。
 # 实测当前网络随机开局 |V| 分布 P50=0.13 P90=0.32 max=0.48 ⇒ 阈值取 0.25（接受约 80%）。
-GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (0=关，老行为)
+GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0.2'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (默认 0.2 开；关需显式 GOMOKU_FPU=0 —— 2027-01-01 用户定)
 OPEN_FILTER = int(os.environ.get('GOMOKU_OPEN_FILTER', '0'))
 OPEN_VTH = float(os.environ.get('GOMOKU_OPEN_VTH', '0.25'))
 OPEN_VTH_STEP = float(os.environ.get('GOMOKU_OPEN_VTH_STEP', '0.02'))
@@ -735,7 +754,7 @@ class AlphaZeroAgent:
             # canonical board: 1=当前玩家, -1=对手
             # get_winner((board, BLACK)) 检测"值为1的棋子五连"→返回1 = 当前玩家胜
             # 恰好是"当前玩家视角"(与 value 标签 players*winners 一致) → 无需翻转
-            self.winner[s] = self.env.get_winner((board, BLACK))
+            self.winner[s] = _fast_get_winner(board)
         if self.winner[s] is not None:
             return self.winner[s]
 
@@ -820,7 +839,7 @@ def _par_mcts(agent, root, sims, n_threads, last_move=None, player=None):
         while True:
             s = board.tobytes()
             if s not in agent.winner:
-                agent.winner[s] = agent.env.get_winner((board, BLACK))
+                agent.winner[s] = _fast_get_winner(board)
             w = agent.winner[s]
             if w is not None:
                 return path, w
@@ -1103,7 +1122,7 @@ def self_play(env, agent, return_trajectory=False, verbose=False,
                 step, player, action, temp))
         observation, reward, terminated, truncated, info = env.step(action)
         last_move = np.array(action, dtype=int)
-        winner = env.get_winner(observation)
+        winner = _fast_get_winner(observation[0])
         done = terminated or truncated
         if return_trajectory:
             # v24e: 记【落子前】局面的根期望值作 value 软标签（board/player 是本轮开头的旧值）

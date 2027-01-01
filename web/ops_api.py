@@ -72,7 +72,7 @@ def _evals():
         out.append({'it': it, 'n': a['n'], 'w': a['w'],
                     'rate': round(100.0 * a['w'] / a['n'], 1) if a['n'] else 0,
                     'avg_moves': round(a['moves'] / a['n'], 1) if a['n'] else 0,
-                    'ts': time.strftime('%m-%d %H:%M', time.localtime(a['ts'])) if a['ts'] else ''})
+                    'ts': time.strftime('%Y-%m-%d %H:%M', time.localtime(a['ts'])) if a['ts'] else ''})
     return out
 
 

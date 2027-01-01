@@ -143,8 +143,10 @@ async function load(){
     document.getElementById('tGens').innerHTML = h;
 
     // evals 表
+    // 🚨 别按 ts 字符串排序: ts 是 '%m-%d %H:%M' (无年份) → 跨年后 '12-31' > '01-01',
+    //    新记录会被排到后面被 slice 丢掉 (2027-01-01 踩过: it2681~2689 全不显示) ⇒ 按 it 数值排
     let e='<tr><th>权重</th><th>局</th><th>胜</th><th>胜率</th><th>均手</th><th>时间</th></tr>';
-    (d.evals||[]).slice().sort((a,b)=>String(b.ts||'').localeCompare(String(a.ts||''))).slice(0,18).forEach(x=>{
+    (d.evals||[]).slice().sort((a,b)=>(b.it||0)-(a.it||0) || String(b.ts||'').localeCompare(String(a.ts||''))).slice(0,18).forEach(x=>{
       const _ch = x.it>=2000?'v32':(x.it>=1000?'4090':'M4老');
       e+='<tr><td><span style="color:#64748b;font-size:10px">'+_ch+'</span> it'+x.it+'</td><td>'+x.n+'</td><td>'+x.w+'</td><td class="'+colNum(x.rate,50,30)+'">'+x.rate+'%</td><td>'+x.avg_moves+'</td><td>'+esc(x.ts)+'</td></tr>';
     });

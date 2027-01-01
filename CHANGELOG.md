@@ -5,6 +5,35 @@
 
 ---
 
+## 2027-01-01 ｜ FPU 默认值改为 0.2（关需显式传 `GOMOKU_FPU=0`）
+
+- `GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0.2'))` —— v24b（v32 / M4 farm / 仓库）与 v24c_pk（i7 / M4）共 5 处同改
+- md5：v24b v32 `55cb5672`→`3fe7bfb2`，farm/仓库 `18ae634f`→`54f7e9bd`；pk i7 `ab100ffb`→`84802d12`，M4 `a191e12b`
+- 理由：FPU 增益明显（d6 30→64%、d7 老权重 +40pp）；漏传 env 曾让一次 PK 白跑 26 分钟
+  （2027-01-01 it2685 vs it503 首跑 no-FPU 4 局作废，重开已带 0.2）
+- 回滚：`GOMOKU_FPU=0`
+
+---
+
+## 2027-01-01 ｜ 胜负判定加速：`_fast_get_winner`（numpy 四方向滑窗）
+
+**问题**：`boardgame2.KInARowEnv.get_winner` 逐格点扫描（225 格 × 2 色 × 4 方向 + `is_index` 小函数），
+实测 **4.3 ms/次**；每手 800 sims → 800 次 → **3.4 s**，占一次 decide 的 **19%**（i7 实测 17.5 s → 14.1 s）。
+
+**改动**（v32 / M4 farm / 仓库三处同一 patch；各自备份 `Gomoku-v0_pt_v24b.py.bak_before_fastwin`）
+- 新增模块级 `_fast_get_winner(b)`：numpy 四方向滑窗与（1=当前玩家, -1=对手），返回语义与 env.get_winner 一致
+- 3 处调用点：`search()` 的 `self.winner[s]`、`_par_mcts()` 的 `agent.winner[s]`、`self_play()` 的 `winner`
+- md5：v32 `76665fc4` → `55cb5672` ｜ farm/仓库 `f941967b` → `18ae634f`
+
+**验证（0 mismatch）**
+- i7：2000 随机局面 + 500 构造五连 + 150 局随机自对弈终局判定
+- v32 与 M4 farm：各 800 随机局面
+- decide(800 sims, 24 子中局)：17.5 s → 14.1 s；top3 概率逐位一致、落点相同
+
+**生效**：本次**不重启** trainer；工兵每代重启时会载入新代码（下一个窗口起生效）。
+
+---
+
 ## 2026-12-30 ｜ FPU（first play urgency）训练侧 + web 端同步适配
 
 **训练侧（用户 2026-12-30 改，v32 上用 run.sh 启动，已生效）**
