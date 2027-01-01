@@ -447,14 +447,31 @@ def replay_search():
 RAPFI_DIR = os.path.expanduser('~/pk_v24c')
 RAPFI_DIRS = [RAPFI_DIR, os.path.expanduser('~/ops_data')]   # 老测评在 ops_data（i7 推来的）
 
+# ★ 2027-01-01 用户要求: 执白测评也带上。
+#   rapfi_s400_it<N>_g20_*.jsonl  = 我方执黑 (--only-black), net_black=True, 对手 depth_black
+#   rapfiw_s400_it<N>_g20_*.jsonl = 我方执白 (--only-white --depth 5), net_black=False
+_RAPFI_SIDE = {'black': 'rapfi_', 'white': 'rapfiw_'}
 
-def _rapfi_jsonl(it=None):
+
+def _rapfi_jsonl(it=None, side=None):
+    """side: None/''/all=两边都要; 'black' 只执黑; 'white' 只执白"""
     seen = {}
-    pat = 'rapfi_s400_it%s_g20_*.jsonl' % ('*' if it is None else it)
-    for d in RAPFI_DIRS:
-        for f in glob.glob(os.path.join(d, pat)):
-            seen.setdefault(os.path.basename(f), f)
+    prefixes = [_RAPFI_SIDE[x] for x in ('black', 'white')
+                if side in (None, '', 'all', x)]
+    for pre in prefixes:
+        pat = '%ss400_it%s_g20_*.jsonl' % (pre, '*' if it is None else it)
+        for d in RAPFI_DIRS:
+            for f in glob.glob(os.path.join(d, pat)):
+                seen.setdefault(os.path.basename(f), f)
     return sorted(seen.values())
+
+
+def _rapfi_iter_of(basename):
+    """rapfi_s400_it2689_g20_0.jsonl / rapfiw_s400_it2694_g20_1.jsonl → 2689 / 2694"""
+    try:
+        return int(basename.split('_s400_it', 1)[1].split('_')[0])
+    except Exception:
+        return None
 
 
 @replay_bp.route('/api/replay/rapfi_index')
@@ -462,11 +479,13 @@ def replay_rapfi_index():
     agg = {}
     for f in _rapfi_jsonl():
         b = os.path.basename(f)
-        try:
-            it = int(b[len('rapfi_s400_it'):].split('_')[0])
-        except Exception:
+        it = _rapfi_iter_of(b)
+        if it is None:
             continue
-        a = agg.setdefault(it, {'iter': it, 'games': 0, 'wins': 0})
+        side = 'white' if b.startswith('rapfiw_') else 'black'
+        a = agg.setdefault(it, {'iter': it, 'games': 0, 'wins': 0,
+                                'b_games': 0, 'b_wins': 0,
+                                'w_games': 0, 'w_wins': 0})
         try:
             for ln in open(f, errors='ignore'):
                 ln = ln.strip()
@@ -475,6 +494,8 @@ def replay_rapfi_index():
                 d = json.loads(ln)
                 a['games'] += 1
                 a['wins'] += 1 if d.get('net_won') else 0
+                a[('w' if side == 'white' else 'b') + '_games'] += 1
+                a[('w' if side == 'white' else 'b') + '_wins'] += 1 if d.get('net_won') else 0
         except Exception:
             pass
     return jsonify({'ok': True, 'iters': [agg[k] for k in sorted(agg, reverse=True)]})
@@ -482,9 +503,11 @@ def replay_rapfi_index():
 
 @replay_bp.route('/api/replay/rapfi_games', methods=['POST'])
 def replay_rapfi_games():
-    it = (request.json or {}).get('iter')
+    body = request.json or {}
+    it = body.get('iter')
+    side = body.get('side')          # None/'all' | 'black' | 'white'
     games = []
-    for f in _rapfi_jsonl(it):
+    for f in _rapfi_jsonl(it, side):
         try:
             lines = [x for x in open(f, errors='ignore') if x.strip()]
         except Exception:
@@ -497,7 +520,8 @@ def replay_rapfi_games():
             games.append({'file': os.path.basename(f) + '#' + str(i), 'steps': d.get('n'),
                           'winner': d.get('winner'), 'net_won': d.get('net_won'),
                           'net_black': d.get('net_black'), 'sims': d.get('sims'),
-                          'db': d.get('depth_black'), 'dw': d.get('depth_white')})
+                          'db': d.get('depth_black'), 'dw': d.get('depth_white'),
+                          'side': 'black' if d.get('net_black') else 'white'})
     return jsonify({'ok': True, 'iter': int(it), 'games': games})
 
 

@@ -69,6 +69,7 @@ input[type=range]{accent-color:#7c3aed;cursor:pointer;flex:1;min-width:150px}
 <div class="sec-title">① 对局回放 (看 AI 下棋风格)</div>
 <div class="ctrl">
   <label style="font-size:12px;color:#94a3b8">来源 <select id="rpSrc" onchange="onRpSrc()"><option value="self">自对弈</option><option value="rapfi">Rapfi 测评</option></select></label>
+  <label id="rpSideLbl" style="font-size:12px;color:#94a3b8;display:none">执色 <select id="rpSide" onchange="loadGames()"><option value="all">全部</option><option value="black">执黑</option><option value="white">执白</option></select></label>
   <label style="font-size:12px;color:#94a3b8">代 <select id="rpIter" onchange="loadGames()"></select></label>
   <label style="font-size:12px;color:#94a3b8">局 <select id="rpGame" onchange="loadGame()" disabled></select></label>
   <span id="rpMeta" style="font-size:12px;color:#94a3b8"></span>
@@ -414,8 +415,10 @@ function selPatIters(mode) {
 async function loadGames() {
   const it = document.getElementById('rpIter').value;
   const url = RP_SRC === 'rapfi' ? '/api/replay/rapfi_games' : '/api/replay/games';
+  const okSide = RP_SRC === 'rapfi' ? (document.getElementById('rpSide') || {}).value || 'all' : null;
   const r = await fetch(API + url, {method: 'POST',
-    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({iter: it})}).then(d => d.json());
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(RP_SRC === 'rapfi' ? {iter: it, side: okSide} : {iter: it})}).then(d => d.json());
   if (!r.ok) return;
   const sel = document.getElementById('rpGame');
   sel.disabled = false;
@@ -426,21 +429,32 @@ async function loadGames() {
 }
 async function onRpSrc() {
   RP_SRC = document.getElementById('rpSrc').value;
+  const lbl = document.getElementById('rpSideLbl');
+  if (lbl) lbl.style.display = (RP_SRC === 'rapfi') ? '' : 'none';
   if (RP_SRC === 'rapfi') await initRapfiIndex(); else await initIndex();
 }
 async function initRapfiIndex() {
   const r = await fetch(API + '/api/replay/rapfi_index').then(d => d.json());
   if (!r.ok) return;
   const sel = document.getElementById('rpIter');
-  sel.innerHTML = r.iters.map(x => `<option value="${x.iter}">it${x.iter} (${x.wins}/${x.games} 胜)</option>`).join('');
+  sel.innerHTML = r.iters.map(x => {
+    const bw = (x.b_games || x.w_games)
+      ? ` · 黑${x.b_wins||0}/${x.b_games||0} 白${x.w_wins||0}/${x.w_games||0}`
+      : '';
+    return `<option value="${x.iter}">it${x.iter} (${x.wins}/${x.games} 胜${bw})</option>`;
+  }).join('');
   if (r.iters.length) sel.value = r.iters[0].iter;
-  document.getElementById('rpMeta').textContent = 'Rapfi 测评棋谱（只执黑 · 800 sims · d黑6/d白4）';
+  document.getElementById('rpMeta').textContent = 'Rapfi 测评棋谱 · 800 sims · 执黑(对手d6~d11) + 执白(对手d5) 都在同一列表';
   loadGames();
 }
 async function loadGame() {
   const it = document.getElementById('rpIter').value;
+  // 🚨 也要带 side：只改「局」下拉的值时不重取列表，g 再按旧列表索引就会张冠李戴
+  const _b = RP_SRC === 'rapfi'
+    ? {iter: it, side: (document.getElementById('rpSide') || {}).value || 'all'}
+    : {iter: it};
   const games = await fetch(API + (RP_SRC === 'rapfi' ? '/api/replay/rapfi_games' : '/api/replay/games'), {method: 'POST',
-    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({iter: it})}).then(d => d.json());
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(_b)}).then(d => d.json());
   const g = games.games[parseInt(document.getElementById('rpGame').value)];
   if (!g) return;
   const r = await fetch(API + (RP_SRC === 'rapfi' ? '/api/replay/rapfi_game' : '/api/replay/game'), {method: 'POST',
@@ -448,7 +462,7 @@ async function loadGame() {
   if (!r.ok) return;
   rpStones = r.stones.map((s, i) => ({r: s.r, c: s.c, v: s.v, n: i + 1, qa: s.qa}));
   document.getElementById('rpMeta').textContent = RP_SRC === 'rapfi'
-    ? `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 我方${r.net_black ? '执黑' : '执白'} ${r.net_won ? '✅胜' : '❌负'} · ${r.sims}sims (d黑${r.db}/d白${r.dw}) · 共 ${r.steps} 步 · ${g.file}`
+    ? `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 我方${r.net_black ? '执黑' : '执白'} ${r.net_won ? '✅胜' : '❌负'} · ${r.sims}sims (${r.net_black ? `d黑${r.db}/d白${r.dw}` : `对手d${r.dw != null ? r.dw : r.db}`}) · 共 ${r.steps} 步 · ${g.file}`
     : `胜者: ${r.winner === 1 ? '黑⚫' : '白⚪'} · 共 ${r.steps} 步 · ${g.file}`;
   drawRpQaChart(rpStones);
   rpIdx = rpStones.length;  // 默认终局
