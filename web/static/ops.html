@@ -81,6 +81,8 @@ td:first-child,th:first-child{text-align:left}
     <h3>定时测评 Rapfi 800sim · 只执黑</h3>
     <div style="max-height:260px;overflow:auto"><table id="tEvals"></table></div>
     <div class="mono" id="hBox" style="margin-top:8px"></div>
+    <h3 style="margin-top:10px">执白 vs Rapfi d5 · 800sim（空闲窗口，10 局/代）</h3>
+    <div style="max-height:200px;overflow:auto"><table id="tEvalsW"></table></div>
   </div>
 </div>
 
@@ -153,6 +155,14 @@ async function load(){
          '<td>'+x.n+'</td><td>'+x.w+'</td><td class="'+colNum(x.rate,50,30)+'">'+x.rate+'%</td><td>'+x.avg_moves+'</td><td>'+esc(x.ts)+'</td></tr>';
     });
     document.getElementById('tEvals').innerHTML = e;
+    // 执白表
+    let ew='<tr><th>权重</th><th>档位</th><th>局</th><th>胜</th><th>胜率</th><th>均手</th><th>时间</th></tr>';
+    (d.evals||[]).filter(x=>x.wn).slice().sort((a,b)=>(b.it||0)-(a.it||0)).slice(0,18).forEach(x=>{
+      ew+='<tr><td>it'+x.it+'</td>'+
+          '<td>'+esc(x.wdepth||'—')+'</td>'+
+          '<td>'+x.wn+'</td><td>'+x.ww+'</td><td class="'+colNum(x.wrate,50,30)+'">'+x.wrate+'%</td><td>'+x.wavg+'</td><td>'+esc(x.wts||'')+'</td></tr>';
+    });
+    document.getElementById('tEvalsW').innerHTML = ew;
     document.getElementById('hBox').textContent = '体检(M4): ' + (d.health||[]).map(x=>'it'+x.it+' '+x.sec+'s act'+(x.act)+'% dead'+(x.dead)+' pol'+(x.pol?'✅':'❌')+' rel'+(x.rel?'✅':'❌')).join(' | ');
 
     // probes

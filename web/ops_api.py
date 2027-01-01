@@ -88,6 +88,43 @@ def _evals():
                     'avg_moves': round(a['moves'] / a['n'], 1) if a['n'] else 0,
                     'depth': depth,
                     'ts': time.strftime('%Y-%m-%d %H:%M', time.localtime(a['ts'])) if a['ts'] else ''})
+
+    # ---- 执白（rapfiw_s400_it*_g20_*.jsonl，--only-white --depth 5，空闲窗口跑）----
+    wfiles = {}
+    for d in (OPS_DIR, LOCAL_EVAL_DIR):
+        for f in glob.glob(os.path.join(d, 'rapfiw_s400_it*_g20_*.jsonl')):
+            if os.path.getsize(f) > 0:
+                wfiles[os.path.basename(f)] = f
+    wagg = {}
+    for name, path in wfiles.items():
+        try:
+            it = int(name[len('rapfiw_s400_it'):].split('_')[0])
+        except Exception:
+            continue
+        a = wagg.setdefault(it, {'n': 0, 'w': 0, 'moves': 0, 'ts': 0, 'dw': None})
+        try:
+            for line in open(path, errors='ignore'):
+                line = line.strip()
+                if not line:
+                    continue
+                d = json.loads(line)
+                a['n'] += 1
+                a['w'] += 1 if d.get('net_won') else 0
+                a['moves'] += int(d.get('n') or 0)
+                if a['dw'] is None and d.get('depth_white') is not None:
+                    a['dw'] = int(d['depth_white'])
+            a['ts'] = max(a['ts'], int(os.path.getmtime(path)))
+        except Exception:
+            continue
+    for o in out:
+        a = wagg.get(o['it'])
+        if a and a['n']:
+            o['wn'] = a['n']
+            o['ww'] = a['w']
+            o['wrate'] = round(100.0 * a['w'] / a['n'], 1)
+            o['wavg'] = round(a['moves'] / a['n'], 1)
+            o['wdepth'] = ('d%d' % a['dw']) if a['dw'] is not None else ''
+            o['wts'] = time.strftime('%m-%d %H:%M', time.localtime(a['ts'])) if a['ts'] else ''
     return out
 
 
