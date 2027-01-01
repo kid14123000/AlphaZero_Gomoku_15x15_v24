@@ -66,6 +66,24 @@ device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 logging.info('使用设备: {}'.format(device))
 
 import boardgame2
+
+
+# ── 快胜负判定（2027-01-01，与 Gomoku-v0_pt_v24b.py 同款）──
+# 原 env.get_winner 逐格扫描 1.9~4.3 ms/次；numpy 四方向滑窗 0.03 ms/次 (60×)
+def _fast_get_winner(b):
+    for p in (1, -1):
+        m = (b == p)
+        if (m[:, :-4] & m[:, 1:-3] & m[:, 2:-2] & m[:, 3:-1] & m[:, 4:]).any():
+            return p
+        if (m[:-4, :] & m[1:-3, :] & m[2:-2, :] & m[3:-1, :] & m[4:, :]).any():
+            return p
+        if (m[:-4, :-4] & m[1:-3, 1:-3] & m[2:-2, 2:-2] & m[3:-1, 3:-1] & m[4:, 4:]).any():
+            return p
+        if (m[:-4, 4:] & m[1:-3, 3:-1] & m[2:-2, 2:-2] & m[3:-1, 1:-3] & m[4:, :-4]).any():
+            return p
+    if (b == 0).any():
+        return None
+    return 0
 from boardgame2 import BLACK, WHITE
 
 # ─────────────────────────────────────────────
@@ -121,7 +139,7 @@ TEMP_HIGH_MOVES = 16       # 前16手 temperature=1 (2026-08-23 用户拍板: 15
 TEMP_LOW_MOVES = 10        # 保留定义(不再使用, 旧调度废弃)
 DIRICHLET_ALPHA = 0.03     # v2: 固定0.03 (v1是 1/N ≈ 0.0045)
 REPLAY_POOL_SIZE = 5       # 保留最近5代数据混合训练
-GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (0=关，老行为)
+GOMOKU_FPU = float(os.environ.get('GOMOKU_FPU', '0.2'))  # 2026-12-30 FPU: 未访问子节点 Q=父节点v-FPU (默认 0.2 开；关需显式 GOMOKU_FPU=0)
 
 # ─────────────────────────────────────────────
 # 网络（与 v1 相同）
@@ -508,7 +526,7 @@ class AlphaZeroAgent:
             # canonical board: 1=当前玩家, -1=对手
             # get_winner((board, BLACK)) 检测"值为1的棋子五连"→返回1 = 当前玩家胜
             # 恰好是"当前玩家视角"(与 value 标签 players*winners 一致) → 无需翻转
-            self.winner[s] = self.env.get_winner((board, BLACK))
+            self.winner[s] = _fast_get_winner(board)
         if self.winner[s] is not None:
             return self.winner[s]
 
@@ -625,7 +643,7 @@ def self_play(env, agent, return_trajectory=False, verbose=False,
                 step, player, action, temp))
         observation, reward, terminated, truncated, info = env.step(action)
         last_move = np.array(action, dtype=int)
-        winner = env.get_winner(observation)
+        winner = _fast_get_winner(observation[0])
         done = terminated or truncated
         if return_trajectory:
             trajectory.append((player, board, prob))

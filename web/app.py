@@ -2380,6 +2380,28 @@ def _paper_search(agent, canonical, player=None, sim=800, pef=None, last_move=No
         _agent_search(agent, canonical, player=player, last_move=last_move)
 
 
+def _winner_fast(agent, board):
+    """胜负判定: 优先用模块自己的 _fast_get_winner (numpy 四方向滑窗, 2027-01-01 训练侧同款),
+    老模块 (v36 等没有) → 回退 agent.env.get_winner。
+
+    🚨 web 的 /mcts 追踪搜索 + 并行 MCTS 每次 search 至少查一次胜负:
+       env.get_winner 实测 1.9~4.3 ms/次, 滑窗 0.03 ms/次 (60×)
+    取函数直接看 agent.search 的 __globals__ —— 不依赖 agent 上有没有 version 字段
+    (不同页面的 agent 是分头建的: make_agent / api_mcts_viz 里 t_agent ...)
+    """
+    fn = None
+    try:
+        fn = agent.search.__globals__.get('_fast_get_winner')
+    except Exception:
+        fn = None
+    if callable(fn):
+        try:
+            return fn(board)
+        except Exception:
+            pass
+    return agent.env.get_winner((board, BLACK))
+
+
 def _traced_search(agent, board, prior_noise, path, player=None, last_move=None, uctie=False, fpu=0.0):
     """追踪版 MCTS search（复制 v6 search 逻辑 + 记录递归路径）。
     board = canonical (当前玩家视角). path 记录: node(选点)/leaf(predict v)/terminal(终局)
@@ -2392,7 +2414,7 @@ def _traced_search(agent, board, prior_noise, path, player=None, last_move=None,
     import numpy as np
     s = board.tobytes()
     if s not in agent.winner:
-        agent.winner[s] = agent.env.get_winner((board, BLACK))
+        agent.winner[s] = _winner_fast(agent, board)
     if agent.winner[s] is not None:
         w = int(agent.winner[s])
         path.append({'type': 'terminal', 'depth': len(path), 'winner': w})
@@ -2533,7 +2555,7 @@ def _parallel_mcts_steps(agent, canonical, player, last_move, sim,
                 lm = last_move
                 while True:
                     if s not in agent.winner:
-                        agent.winner[s] = agent.env.get_winner((board, BLACK))
+                        agent.winner[s] = _winner_fast(agent, board)
                     w = agent.winner[s]
                     if w is not None:
                         term_v = float(w)
