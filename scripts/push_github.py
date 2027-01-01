@@ -49,6 +49,24 @@ def blob_sha(path):
                           capture_output=True, text=True).stdout.strip()
 
 
+def local_modes():
+    """git index 里每个文件的 mode（100644 / 100755）。
+
+    🚨 2026-12-31: 之前 entries 一律写 100644 → 本地有可执行位(100755)的文件
+       (web/restart_web.sh) 永远对不上，本地 tree 与远端 tree 永远差一个 mode，
+       脚本却每次都报「没有差异，无需提交」（它只比 blob sha）✗
+    """
+    out = subprocess.run(['git', 'ls-files', '-s', '-z'], cwd=PROJ,
+                         capture_output=True).stdout.decode('utf-8')
+    modes = {}
+    for rec in out.split('\x00'):
+        if not rec.strip():
+            continue
+        meta, path = rec.split('\t', 1)
+        modes[path] = meta.split()[0]
+    return modes
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--repo', default='kid14123000/AlphaZero_Gomoku_15x15_v24')
@@ -63,23 +81,28 @@ def main():
     base_tree = gh(['api', 'repos/%s/git/commits/%s' % (a.repo, parent)])['tree']['sha']
     tree = gh(['api', 'repos/%s/git/trees/%s?recursive=1' % (a.repo, base_tree)])
     remote = {e['path']: e['sha'] for e in tree['tree'] if e['type'] == 'blob'}
+    remote_mode = {e['path']: e.get('mode', '100644') for e in tree['tree'] if e['type'] == 'blob'}
     print('远端 HEAD %s · tree %s · %d 个文件' % (parent[:10], base_tree[:10], len(remote)))
 
     # 2. 本地文件与差异
     files = local_files()
-    upload, same = [], 0
+    modes = local_modes()
+    upload, same, chmod = [], 0, 0
     for f in files:
         sha = blob_sha(f)
-        if remote.get(f) == sha:
+        mode = modes.get(f, '100644')
+        if remote.get(f) == sha and remote_mode.get(f, '100644') == mode:
             same += 1
         else:
-            upload.append((f, sha))
+            if remote.get(f) == sha:
+                chmod += 1
+            upload.append((f, sha, mode))
     deleted = [p for p in remote if p not in set(files)]
-    print('本地 %d 个文件 · 未变 %d · 需上传 %d · 需删除 %d'
-          % (len(files), same, len(upload), len(deleted)))
+    print('本地 %d 个文件 · 未变 %d · 需上传 %d (其中只改权限 %d) · 需删除 %d'
+          % (len(files), same, len(upload), chmod, len(deleted)))
 
     if a.dry:
-        for f, _ in upload:
+        for f, _, _m in upload:
             print('  +', f)
         for f in deleted:
             print('  -', f)
@@ -87,14 +110,14 @@ def main():
 
     # 3. 上传 blob
     entries = []
-    for i, (f, sha) in enumerate(upload, 1):
+    for i, (f, sha, mode) in enumerate(upload, 1):
         raw = open(os.path.join(PROJ, f), 'rb').read()
         r = gh(['api', '--method', 'POST', 'repos/%s/git/blobs' % a.repo],
                stdin_json={'content': base64.b64encode(raw).decode(),
                            'encoding': 'base64'})
         if r['sha'] != sha:
             raise RuntimeError('blob sha 不一致: %s 本地 %s 远端 %s' % (f, sha, r['sha']))
-        entries.append({'path': f, 'mode': '100644', 'type': 'blob', 'sha': r['sha']})
+        entries.append({'path': f, 'mode': mode, 'type': 'blob', 'sha': r['sha']})
         print('  [%d/%d] %s (%.1f KB)' % (i, len(upload), f, len(raw) / 1024))
     for f in deleted:
         entries.append({'path': f, 'mode': '100644', 'type': 'blob', 'sha': None})
@@ -116,13 +139,18 @@ def main():
     # 5. 逐文件复核 sha
     tree2 = gh(['api', 'repos/%s/git/trees/%s?recursive=1' % (a.repo, commit)])
     got = {e['path']: e['sha'] for e in tree2['tree'] if e['type'] == 'blob'}
+    got_mode = {e['path']: e.get('mode', '100644') for e in tree2['tree'] if e['type'] == 'blob'}
     bad = [f for f in files if got.get(f) != blob_sha(f)]
+    bad_mode = [f for f in files if got_mode.get(f, '100644') != modes.get(f, '100644')]
     extra = [p for p in got if p not in set(files)]
     print('复核: 远端 %d 个文件 · 内容不一致 %d · 多余 %d' % (len(got), len(bad), len(extra)))
     if bad:
         print('  ✗ 不一致:', bad[:8])
         sys.exit(1)
-    print('✅ 逐文件 blob sha 全部一致')
+    if bad_mode:
+        print('  ✗ 权限不一致:', bad_mode[:8])
+        sys.exit(1)
+    print('✅ 逐文件 blob sha + mode 全部一致')
 
 
 if __name__ == '__main__':

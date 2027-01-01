@@ -52,7 +52,8 @@ def _evals():
             it = int(name[len('rapfi_s400_it'):].split('_')[0])
         except Exception:
             continue
-        a = agg.setdefault(it, {'it': it, 'n': 0, 'w': 0, 'moves': 0, 'ts': 0, 's400': 0})
+        a = agg.setdefault(it, {'it': it, 'n': 0, 'w': 0, 'moves': 0, 'ts': 0, 's400': 0,
+                               'depths': {}})
         try:
             for line in open(path, errors='ignore'):
                 line = line.strip()
@@ -63,15 +64,29 @@ def _evals():
                 a['w'] += 1 if d.get('net_won') else 0
                 a['moves'] += int(d.get('n') or 0)
                 a['s400'] += 1 if int(d.get('sims') or 0) >= 800 else 0
+                # ★ 2027-01-01 用户要求: Rapfi 档位进表。jsonl 里本来就有 depth_black /
+                #   depth_white —— 只执黑时「对手强度」= depth_black（eval_rapfi_v24c.py:234）
+                db = d.get('depth_black')
+                if db is not None:
+                    k = str(int(db))
+                    a['depths'][k] = a['depths'].get(k, 0) + 1
             a['ts'] = max(a['ts'], int(os.path.getmtime(path)))
         except Exception:
             continue
     out = []
     for it in sorted(agg):
         a = agg[it]
+        dps = a['depths']
+        if len(dps) == 1:
+            depth = 'd' + next(iter(dps))
+        elif dps:
+            depth = '/'.join('d' + k for k in sorted(dps, key=int))
+        else:
+            depth = ''
         out.append({'it': it, 'n': a['n'], 'w': a['w'],
                     'rate': round(100.0 * a['w'] / a['n'], 1) if a['n'] else 0,
                     'avg_moves': round(a['moves'] / a['n'], 1) if a['n'] else 0,
+                    'depth': depth,
                     'ts': time.strftime('%Y-%m-%d %H:%M', time.localtime(a['ts'])) if a['ts'] else ''})
     return out
 
